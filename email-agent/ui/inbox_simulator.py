@@ -41,6 +41,44 @@ def _load_json(fname):
         return json.load(f)
 
 
+@st.cache_data(show_spinner=False)
+def _load_json_cached(fname, _mtime, _size):
+    """Same as :func:`_load_json`, parsed once per file version so search
+    reruns over the 401-email snapshot do not re-read 4 MB of JSON."""
+    return _load_json(fname)
+
+
+def load_inbox():
+    """``(emails, triage_map, sim_cache)`` for the Enron snapshot.
+
+    ``triage_map`` is keyed by ``_email_idx``; ``sim_cache`` by the index as a
+    string — the repository's existing identifier scheme, which the cache
+    lookup keeps using."""
+    def stamp(fname):
+        stt = os.stat(os.path.join(MEMORY_DIR, fname))
+        return (int(stt.st_mtime), stt.st_size)
+
+    emails = _load_json_cached("emails.json", *stamp("emails.json"))
+    triage_results = _load_json_cached("triage_results.json", *stamp("triage_results.json")) or []
+    sim_cache = _load_json_cached("simulator_cache.json", *stamp("simulator_cache.json")) or {}
+    triage_map = {}
+    for t in triage_results:
+        idx = t.get("_email_idx")
+        if idx is not None:
+            triage_map[idx] = t
+    return emails, triage_map, sim_cache
+
+
+def mailbox_summary(emails):
+    """Counts and date span computed from the snapshot itself."""
+    dates = sorted(e.get("date_iso", "")[:10] for e in emails if e.get("date_iso"))
+    return {
+        "count": len(emails),
+        "first": dates[0] if dates else "",
+        "last": dates[-1] if dates else "",
+    }
+
+
 def _ensure_list(v):
     """Guard against LLM returning strings instead of lists for iterable fields."""
     if v is None:
@@ -67,27 +105,44 @@ def _risk_pill_html(risk_level, small=False):
 
 
 def _init_state(emails):
+    """Session state for the replay. ``nav_inbox_idx`` (the selected email) is
+    shared with the Reader layout; the replay window is Classic-only. A
+    selection that lies before the window is never left invisible: the window
+    is moved back to include it and the former position is kept so it can be
+    restored explicitly."""
     if "inbox_cursor" not in st.session_state:
         st.session_state.inbox_cursor = max(0, len(emails) - 20)
-    if "selected_idx" not in st.session_state:
-        st.session_state.selected_idx = len(emails) - 1
+    if "nav_inbox_idx" not in st.session_state:
+        st.session_state.nav_inbox_idx = len(emails) - 1
     # Keep the selection inside the list if the dataset changed underneath us.
-    if not 0 <= st.session_state.selected_idx < len(emails):
-        st.session_state.selected_idx = len(emails) - 1
+    if not 0 <= st.session_state.nav_inbox_idx < len(emails):
+        st.session_state.nav_inbox_idx = len(emails) - 1
+    if st.session_state.nav_inbox_idx < st.session_state.inbox_cursor:
+        if st.session_state.get("inbox_cursor_before_jump") is None:
+            st.session_state.inbox_cursor_before_jump = st.session_state.inbox_cursor
+        st.session_state.inbox_cursor = st.session_state.nav_inbox_idx
     if "user_draft" not in st.session_state:
         st.session_state.user_draft = ""
     if "critique" not in st.session_state:
         st.session_state.critique = None
     if "_prev_selected" not in st.session_state:
-        st.session_state._prev_selected = st.session_state.selected_idx
+        st.session_state._prev_selected = st.session_state.nav_inbox_idx
     # Reset draft + critique when switching emails. The text_area keeps its
     # own state under key "draft_input"; that must be cleared too, or the
     # previous email's draft follows the selection.
-    if st.session_state.selected_idx != st.session_state._prev_selected:
+    if st.session_state.nav_inbox_idx != st.session_state._prev_selected:
         st.session_state.user_draft = ""
         st.session_state.critique = None
         st.session_state.pop("draft_input", None)
-        st.session_state._prev_selected = st.session_state.selected_idx
+        st.session_state._prev_selected = st.session_state.nav_inbox_idx
+
+
+def _restore_replay_position(emails):
+    """Put the window back where it was before a Reader-selected email pulled
+    it forward, and select the newest email (the replay's standing selection)."""
+    st.session_state.inbox_cursor = st.session_state.inbox_cursor_before_jump
+    st.session_state.inbox_cursor_before_jump = None
+    st.session_state.nav_inbox_idx = st.session_state._prev_selected = len(emails) - 1
 
 
 # ---------------------------------------------------------------------------
@@ -97,31 +152,37 @@ def _init_state(emails):
 _RISK_DOT = {"safe": "🟢", "caution": "🟡", "warning": "🟠", "critical": "🔴"}
 
 
-def _render_inbox_list(emails, triage_map, selected_idx):
+def resolve_triage(cache_entry, triage_map, idx):
+    """The triage shown for email ``idx``: the simulator cache entry's copy,
+    else the triage-pass record. One resolution for the list dots, the reader
+    header and the triage tab, so they can never disagree."""
+    triage = cache_entry.get("triage") if cache_entry else None
+    if triage:
+        return triage
+    return triage_map.get(idx, {}) or {}
+
+
+def _render_inbox_list(emails, sim_cache, triage_map, selected_idx):
     """Render compact inbox rows styled like Gmail/Apple Mail. Each row is a
-    plain-text button, so nothing here needs HTML escaping."""
-    st.markdown(
-        '<div style="max-height:70vh;overflow-y:auto;padding-right:2px">',
-        unsafe_allow_html=True,
-    )
-    for i in range(st.session_state.inbox_cursor, len(emails)):
-        e = emails[i]
-        t = triage_map.get(i, {})
-        risk = t.get("risk_level")
-        dot = _RISK_DOT.get(risk, "⚪")
+    plain-text button, so nothing here needs HTML escaping. The keyed
+    container is what the left-align CSS rule is scoped to."""
+    with st.container(key="sm-inbox-list"):
+        for i in range(st.session_state.inbox_cursor, len(emails)):
+            e = emails[i]
+            risk = resolve_triage(sim_cache.get(str(i)), triage_map, i).get("risk_level")
+            dot = _RISK_DOT.get(risk, "⚪")
 
-        sender = (e.get("from") or "?").split("<")[0].strip()[:22]
-        subject = (e.get("subject") or "(no subject)")[:38]
-        date = e.get("date_iso", "")[:10]
-        if not date:
-            date = (e.get("date", "") or "")[:10]
+            sender = (e.get("from") or "?").split("<")[0].strip()[:22]
+            subject = (e.get("subject") or "(no subject)")[:38]
+            date = e.get("date_iso", "")[:10]
+            if not date:
+                date = (e.get("date", "") or "")[:10]
 
-        marker = "▶ " if i == selected_idx else "   "
-        label = f"{marker}{dot}  {sender}    {subject}  ·  {date}"
-        if st.button(label, key=f"email_{i}", use_container_width=True):
-            st.session_state.selected_idx = i
-            st.rerun()
-    st.markdown("</div>", unsafe_allow_html=True)
+            marker = "▶ " if i == selected_idx else "   "
+            label = f"{marker}{dot}  {sender}    {subject}  ·  {date}"
+            if st.button(label, key=f"email_{i}", use_container_width=True):
+                st.session_state.nav_inbox_idx = i
+                st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -156,9 +217,12 @@ def _render_email_reader(email_dict, triage):
         f'justify-content:space-between;align-items:baseline">'
         f'<div>'
         f'<span style="font-size:13px;font-weight:600;color:var(--text-color)">{_esc(sender_name)}</span>'
-        f' <span style="font-size:12px;color:var(--text-color);opacity:0.65;font-family:monospace">'
-        f'&lt;{_esc(sender_email)}&gt;</span>'
-        f'</div>'
+        + (
+            f' <span style="font-size:12px;color:var(--text-color);opacity:0.65;font-family:monospace">'
+            f'&lt;{_esc(sender_email)}&gt;</span>'
+            if sender_email else ""
+        )
+        + '</div>'
         f'<div style="display:flex;align-items:center;gap:8px">'
         f'<span style="font-size:12px;color:var(--text-color);opacity:0.65">{_esc(date)}</span>'
         f' {_risk_pill_html(risk, small=True)}'
@@ -182,8 +246,9 @@ def _render_email_reader(email_dict, triage):
 # Agent analysis tabs (tabs CAN contain expanders)
 # ---------------------------------------------------------------------------
 
-def _render_triage(cache_entry):
-    triage = cache_entry.get("triage", {}) if cache_entry else {}
+def _render_triage(triage):
+    """Triage metrics for the resolved triage record (see
+    :func:`resolve_triage`). An offline placeholder counts as absent."""
     if not triage or triage.get("intent") == "not analyzed (offline)":
         st.caption("Triage not available for this email.")
         return
@@ -269,7 +334,7 @@ def _render_memory_recall(cache_entry, emails):
         return
 
     # Similarity graph as HTML
-    current_subject = (emails[st.session_state.selected_idx].get("subject") or "Current")[:30]
+    current_subject = (emails[st.session_state.nav_inbox_idx].get("subject") or "Current")[:30]
     nodes_html = (
         f'<div style="text-align:center;margin-bottom:12px">'
         f'<span style="background:#2196F3;color:#fff;padding:4px 12px;'
@@ -303,7 +368,7 @@ def _render_memory_recall(cache_entry, emails):
         idx = r.get("idx", -1)
         if isinstance(idx, int) and 0 <= idx < len(emails):
             if st.button(f"Jump to email #{idx}", key=f"jump_{idx}"):
-                st.session_state.selected_idx = idx
+                st.session_state.nav_inbox_idx = idx
                 st.rerun()
 
     # Memory context block (expander is OK inside a tab)
@@ -313,16 +378,36 @@ def _render_memory_recall(cache_entry, emails):
             st.text(memory_block)
 
 
-def _render_drafts(cache_entry):
-    cold = cache_entry.get("cold_draft") if cache_entry else None
-    scaffolded = cache_entry.get("scaffolded_draft") if cache_entry else None
+#: Draft availability states — three different things that must not read the same.
+DRAFT_AVAILABLE = "available"      #: at least one draft is precomputed
+DRAFT_SKIPPED_SAFE = "skipped_safe"  #: triaged safe: by rule no reply was drafted
+DRAFT_MISSING = "missing"           #: drafts were expected (non-safe risk) but are absent
 
-    if not cold and not scaffolded:
-        triage = cache_entry.get("triage", {}) if cache_entry else {}
-        if triage.get("risk_level") == "safe":
-            st.caption("No draft precomputed — this email was triaged safe, so no reply was drafted.")
-        else:
-            st.caption("No draft precomputed for this email.")
+
+def draft_state(cache_entry, triage):
+    """Classify the A/B drafts of one email from its resolved triage.
+
+    Returns ``(state, cold, scaffolded)``. ``DRAFT_MISSING`` is only reached
+    for a non-safe email with nothing stored; a safe email with nothing stored
+    was skipped by rule, not lost.
+    """
+    cache_entry = cache_entry or {}
+    cold = cache_entry.get("cold_draft") or None
+    scaffolded = cache_entry.get("scaffolded_draft") or None
+    if cold or scaffolded:
+        return DRAFT_AVAILABLE, cold, scaffolded
+    if (triage or {}).get("risk_level") == "safe":
+        return DRAFT_SKIPPED_SAFE, None, None
+    return DRAFT_MISSING, None, None
+
+
+def _render_drafts(cache_entry, triage):
+    state, cold, scaffolded = draft_state(cache_entry, triage)
+    if state == DRAFT_SKIPPED_SAFE:
+        st.caption("No draft — triaged safe; by rule no reply was drafted for this email.")
+        return
+    if state == DRAFT_MISSING:
+        st.caption("Drafts expected for this risk level, but none are in the precomputed results.")
         return
 
     c1, c2 = st.columns(2)
@@ -352,7 +437,7 @@ def _render_draft_critique(cache_entry, emails):
         return
 
     pic = cache_entry.get("pic") if cache_entry else None
-    selected = st.session_state.selected_idx
+    selected = st.session_state.nav_inbox_idx
     email_dict = emails[selected]
     triage = cache_entry.get("triage", {}) if cache_entry else {}
 
@@ -579,8 +664,23 @@ def _render_receive_next(emails):
         if st.session_state.inbox_cursor > 0:
             st.session_state.inbox_cursor -= 1
             st.session_state._new_email_idx = st.session_state.inbox_cursor
-            st.session_state.selected_idx = st.session_state.inbox_cursor
+            st.session_state.nav_inbox_idx = st.session_state.inbox_cursor
             st.rerun()
+
+
+def _render_replay_position_notice(emails):
+    """Shown when the window was moved back to show an email selected in the
+    Reader layout; the former position can be restored explicitly."""
+    before = st.session_state.get("inbox_cursor_before_jump")
+    if before is None:
+        return
+    st.info(
+        f"The replay window was moved back to show email #{st.session_state.nav_inbox_idx}, "
+        f"the email selected in the Reader view. It used to start at #{before}."
+    )
+    if st.button("Restore the replay position", key="restore_replay_position"):
+        _restore_replay_position(emails)
+        st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -590,9 +690,7 @@ def _render_receive_next(emails):
 def render_inbox_simulator():
     live_allowed = _runtime() == RUNTIME_LOCAL_DEV
 
-    emails = _load_json("emails.json")
-    triage_results = _load_json("triage_results.json")
-    sim_cache = _load_json("simulator_cache.json") or {}
+    emails, triage_map, sim_cache = load_inbox()
 
     if not emails:
         st.warning("No emails loaded. Run the agent pipeline first.")
@@ -600,20 +698,14 @@ def render_inbox_simulator():
 
     _init_state(emails)
 
-    # Build triage lookup
-    triage_map = {}
-    if triage_results:
-        for t in triage_results:
-            idx = t.get("_email_idx")
-            if idx is not None:
-                triage_map[idx] = t
+    summary = mailbox_summary(emails)
 
     # Header bar
     st.markdown(
         '<div style="background:var(--secondary-background-color);'
         'color:var(--text-color);padding:12px 20px;border-radius:8px;margin-bottom:12px">'
         f'<b>Enron Dataset</b> &middot; dasovich-j inbox &middot; '
-        f'<b>{len(emails)}</b> emails through 2001-12-14 &middot; '
+        f'<b>{summary["count"]}</b> emails, {summary["first"]} to {summary["last"]} &middot; '
         f'viewing as <b>Jeff Dasovich</b></div>',
         unsafe_allow_html=True,
     )
@@ -621,17 +713,19 @@ def render_inbox_simulator():
     # Intro panel (full width, above the split-pane)
     _render_intro(live_allowed)
 
-    selected = st.session_state.selected_idx
+    _render_replay_position_notice(emails)
+
+    selected = st.session_state.nav_inbox_idx
     email_dict = emails[selected]
     cache_entry = sim_cache.get(str(selected), {})
-    triage = cache_entry.get("triage", triage_map.get(selected, {}))
+    triage = resolve_triage(cache_entry, triage_map, selected)
 
     # 2-column layout: inbox list (narrow) | reader + analysis (wide)
     col_list, col_detail = st.columns([2, 5])
 
     with col_list:
         st.markdown("### Inbox")
-        _render_inbox_list(emails, triage_map, selected)
+        _render_inbox_list(emails, sim_cache, triage_map, selected)
 
     with col_detail:
         # Receive next email — compact, top-right feel
@@ -653,7 +747,7 @@ def render_inbox_simulator():
         )
 
         with tab_triage:
-            _render_triage(cache_entry)
+            _render_triage(triage)
 
         with tab_pic:
             _render_pic_analysis(cache_entry)
@@ -662,7 +756,7 @@ def render_inbox_simulator():
             _render_memory_recall(cache_entry, emails)
 
         with tab_drafts:
-            _render_drafts(cache_entry)
+            _render_drafts(cache_entry, triage)
 
         with tab_critique:
             _render_draft_critique(cache_entry, emails)

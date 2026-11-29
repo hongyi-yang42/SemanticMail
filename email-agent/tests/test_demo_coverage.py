@@ -23,6 +23,7 @@ from prompts.requests import (
     resolve_draft,
     strategies_request,
 )
+from tests.conftest import find
 from warm_cache import (
     MANDATORY_MODULES,
     OPTIONAL_MODULES,
@@ -103,32 +104,62 @@ def test_validate_cache_dir_finds_no_unusable_files():
 
 
 # ---------------------------------------------------------------------------
-# App level — every scenario × every section, network mocked
+# App level — every scenario × every section, network refused
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("label", list(SCENARIO_LABELS.values()))
-def test_every_scenario_every_section_renders_from_cache(monkeypatch, mock_network, tmp_path, label):
+def _app(monkeypatch, view=None):
     from streamlit.testing.v1 import AppTest
 
     monkeypatch.setenv("SEMANTICMAIL_RUNTIME", "public_demo")
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     app_path = os.path.join(os.path.dirname(__file__), "..", "app.py")
-    at = AppTest.from_file(app_path, default_timeout=30).run()
+    at = AppTest.from_file(app_path, default_timeout=30)
+    if view:
+        at.query_params["view"] = view
+    return at
 
-    at.selectbox[0].set_value(label).run()
+
+def _assert_clean(at, where):
+    assert not at.exception, f"{where}: {at.exception}"
+    assert not any("Generate" in (b.label or "") or "Run PIC" in (b.label or "") for b in at.button), f"{where}: generate control shown"
+    infos = " ".join((i.value or "") for i in at.info).lower()
+    warnings = " ".join((w.value or "") for w in at.warning).lower()
+    assert "not precomputed" not in infos, f"{where}: {infos!r}"
+    assert "no ablation results" not in infos, f"{where}: {infos!r}"
+    assert "not valid json" not in warnings and "no draft text" not in warnings and "no strategies" not in warnings, (
+        f"{where}: {warnings!r}"
+    )
+
+
+@pytest.mark.parametrize("label", list(SCENARIO_LABELS.values()))
+def test_every_scenario_every_section_renders_from_cache(monkeypatch, strict_network, tmp_path, label):
+    """Classic layout: every scenario × every section renders from the real
+    cache; any call reaching a model client fails the test on the spot."""
+    at = _app(monkeypatch, view="classic").run()
+    find(at, "selectbox", key="classic_scenario").select(label).run()
     for section in ("pic", "compare", "strategies", "overview", "ablation"):
-        at.radio[0].set_value(section).run()
-        assert not at.exception, f"{label}/{section}: {at.exception}"
-        assert not any("Generate" in (b.label or "") for b in at.button), f"{label}/{section}: generate control shown"
-        infos = " ".join((i.value or "") for i in at.info).lower()
-        warnings = " ".join((w.value or "") for w in at.warning).lower()
-        assert "not precomputed" not in infos, f"{label}/{section}: {infos!r}"
-        assert "no ablation results" not in infos, f"{label}/{section}: {infos!r}"
-        assert "not valid json" not in warnings and "no draft text" not in warnings and "no strategies" not in warnings, (
-            f"{label}/{section}: {warnings!r}"
-        )
+        find(at, "radio", key="classic_section").set_value(section).run()
+        _assert_clean(at, f"{label}/{section}")
 
-    assert mock_network["deepseek"] == 0
-    assert mock_network["openrouter"] == 0
+
+@pytest.mark.parametrize("label", list(SCENARIO_LABELS.values()))
+def test_every_scenario_every_reader_page_renders_from_cache(monkeypatch, strict_network, tmp_path, label):
+    """Reader layout: every scenario × every page renders from the real
+    cache, and the case stays the one chosen when the page changes."""
+    at = _app(monkeypatch).run()
+    find(at, "selectbox", key="reader_case").select(label).run()
+    for page in ("case", "replies", "detail", "methods"):
+        find(at, "radio", key="reader_page").set_value(page).run()
+        _assert_clean(at, f"{label}/{page}")
+        assert find(at, "selectbox", key="reader_case").value == label, f"{label}/{page}: case changed"
+
+
+def test_reader_inbox_renders_from_local_data_without_network(monkeypatch, strict_network):
+    at = _app(monkeypatch).run()
+    find(at, "radio", key="reader_page").set_value("inbox").run()
+    _assert_clean(at, "inbox")
+    find(at, "text_input", key="reader_inbox_q").set_value("Negative CTC").run()
+    captions = " ".join(c.value or "" for c in at.caption)
+    assert "4 of 401 emails" in captions, captions

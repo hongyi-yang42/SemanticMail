@@ -58,6 +58,17 @@ def _call_cached(request) -> str:
     )
 
 
+def render_overview_modules(thread_data: dict[str, Any]) -> None:
+    """The three precomputed summary modules on their own (shared with the
+    Reader layout, which shows the scenario and the emails elsewhere)."""
+    classify, decompose, summarize = overview_requests(thread_data)
+    _render_module("Intent and urgency", classify, thread_data, render_classification_result)
+    st.divider()
+    _render_module("Task extraction", decompose, thread_data, render_action_items)
+    st.divider()
+    _render_module("Thread summary", summarize, thread_data, render_summary)
+
+
 def render_overview_tab(thread_data: dict[str, Any]) -> None:
     """Render the Thread Overview section for a given thread."""
     st.markdown("## Thread Overview")
@@ -83,10 +94,4 @@ def render_overview_tab(thread_data: dict[str, Any]) -> None:
 
     st.divider()
 
-    # --- Modules ---
-    classify, decompose, summarize = overview_requests(thread_data)
-    _render_module("Intent and urgency", classify, thread_data, render_classification_result)
-    st.divider()
-    _render_module("Task extraction", decompose, thread_data, render_action_items)
-    st.divider()
-    _render_module("Thread summary", summarize, thread_data, render_summary)
+    render_overview_modules(thread_data)
