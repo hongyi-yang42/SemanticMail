@@ -17,7 +17,11 @@ from prompts.requests import (
 from ui.components import (
     POLITENESS_LABELS,
     RISK_LEVELS,
+    _RISK_COLORS,
+    _STRATEGY_RISK_COLORS,
+    _TONE_COLORS,
     escape,
+    pill_text_color,
     risk_badge,
     risk_color,
     risk_label,
@@ -68,6 +72,18 @@ def test_strategy_risk_pill_rejects_unknown():
     assert "Medium" in strategy_risk_pill("medium_risk")
     assert "Not available" in strategy_risk_pill("safe")  # PIC vocabulary is wrong here
     assert "Not available" in strategy_risk_pill(None)
+
+
+def test_pill_text_is_dark_on_amber_and_white_elsewhere():
+    """White on the amber/orange family is below 3:1; those get dark text."""
+    assert pill_text_color("#c99700") == "#111"  # caution
+    assert pill_text_color("#e07b1a") == "#111"  # warning
+    assert pill_text_color("#2e9e5b") == "#fff"  # safe
+    assert pill_text_color("#c8373d") == "#fff"  # critical
+    assert pill_text_color("not-a-color") == "#fff"
+    for group in (_RISK_COLORS, _TONE_COLORS, _STRATEGY_RISK_COLORS):
+        for color in group.values():
+            assert pill_text_color(color) in ("#111", "#fff")
 
 
 def test_escape_and_sender_name():

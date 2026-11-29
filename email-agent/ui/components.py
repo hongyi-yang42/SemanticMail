@@ -85,10 +85,25 @@ def risk_color(level: Any) -> str:
     return _RISK_COLORS.get(str(level or "").strip().lower(), _RISK_COLORS["unknown"])
 
 
+def pill_text_color(bg_hex: str) -> str:
+    """Readable text colour for a saturated ``#rrggbb`` background: dark on
+    the amber/orange family (white on those fails 3:1), white elsewhere."""
+    try:
+        r, g, b = (int(bg_hex[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    except (ValueError, IndexError):
+        return "#fff"
+
+    def lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    return "#111" if luminance > 0.28 else "#fff"
+
+
 def pill(text: Any, color: str) -> str:
     """A small coloured label. Used for risk, tone and strategy-risk only."""
     return (
-        f'<span style="display:inline-block;background:{color};color:#fff;'
+        f'<span style="display:inline-block;background:{color};color:{pill_text_color(color)};'
         f'padding:1px 8px;border-radius:10px;font-size:0.78em;font-weight:600;'
         f'vertical-align:middle;white-space:nowrap">{escape(text)}</span>'
     )

@@ -56,9 +56,11 @@ def _risk_pill_html(risk_level, small=False):
     color = RISK_COLORS.get(risk_level, "#999")
     size = "0.7em" if small else "0.8em"
     pad = "1px 6px" if small else "2px 8px"
+    from ui.components import pill_text_color
+
     label = _esc(risk_level.upper() if risk_level else UNKNOWN_RISK)
     return (
-        f'<span style="background:{color};color:#fff;padding:{pad};'
+        f'<span style="background:{color};color:{pill_text_color(color)};padding:{pad};'
         f'border-radius:3px;font-size:{size};font-weight:bold;vertical-align:middle">'
         f'{label}</span>'
     )
