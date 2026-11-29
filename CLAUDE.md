@@ -23,9 +23,10 @@ There is no test suite or CI/CD pipeline.
 The app lives in `email-agent/` and follows a layered architecture:
 
 ```
-app.py (Streamlit entry, 4 tabs)
-  → ui/ (tab modules + shared components)
+app.py (Streamlit entry, 3 modes; Scenario Explorer has 5 sections)
+  → ui/ (section modules + shared components)
     → prompts/ (system prompts + user prompt formatters)
+      → prompts/requests.py (canonical request list — defines every cache key the UI uses)
       → llm/ (API clients + cache layer)
         → data/ (demo threads + cached JSON responses)
 ```
@@ -43,17 +44,19 @@ The core module is `prompts/subtext.py` — it implements the 4-layer PIC analys
 
 ### LLM Caching (`llm/cache.py`)
 
-All LLM calls go through `cached_call_llm()` which uses MD5(system_prompt + user_prompt + temperature) as a cache key. Cached responses are stored as JSON files in `data/cache/`. This enables offline demos and deterministic output during presentations.
+All LLM calls go through `cached_call_llm()` which uses MD5(system_prompt + user_prompt + temperature + model) as a cache key. Cached responses are stored as JSON files in `data/cache/`. This enables offline demos and deterministic output during presentations. `peek_cached()` is the read-only lookup the UI uses to decide whether a precomputed result exists; a malformed or empty cache file counts as a miss.
 
-Two cache warmers exist: `warm_cache.py` (DeepSeek) and `warm_cache_v2.py` (GPT-OSS baseline). Run these after modifying prompts to regenerate cached responses.
+### Cache tooling (`warm_cache.py`)
+
+Every request the Scenario Explorer can issue is built in `prompts/requests.py` — by the UI and by the tooling alike, so the keys match by construction. `python warm_cache.py` (or `--check`) prints a read-only coverage report and exits non-zero on gaps; `--validate` checks every cache file; `--fill-missing` is the only mode that makes live calls and never overwrites an existing file. `warm_cache_v2.py` / `warm_cache_ablation.py` are the same tool restricted to one module group. After changing a prompt or temperature, run `--check` to see which keys moved, then `--fill-missing` with approval.
 
 ### Demo Data (`data/threads.py`)
 
-Three hardcoded email threads in Chinese workplace contexts, each designed to demonstrate specific pragmatic phenomena: power asymmetry (Thread A), indirect refusal (Thread B), and cross-cultural face management (Thread C).
+Fifteen hardcoded email threads (A–O) in Chinese workplace contexts, each built around specific pragmatic phenomena; Thread O is a true negative. `data/scenario_labels.py` maps each thread title to an English display label. Titles are part of the user prompts (and therefore the cache keys) and must never be edited.
 
 ### UI Layer (`ui/`)
 
-Four Streamlit tabs: Overview, Subtext Analysis (core PIC visualization), Reply Simulator (3 strategies), and Draft Comparison (baseline vs. smart). Shared components (cards, badges, risk-level styling) live in `ui/components.py` and `ui/styles.py`.
+Scenario Explorer sections, in sidebar order: PIC Analysis (default; `subtext_tab.py`, each email shown beside its analysis, aligned by `email_index`), Reply Comparison (`draft_tab.py`, literal-only vs pragmatics-aware drafts from one request, GPT-OSS as an additional baseline when cached), Reply Strategies (`simulator_tab.py`, 3 alternatives), Thread Overview (`overview_tab.py`), Ablation (`ablation_tab.py`). In `public_demo` these render cached results directly and show no generate control; `local_dev` offers a Generate button on a cache miss. Shared components (email cards, one badge map per prompt vocabulary, `load_or_generate`) live in `ui/components.py`; `ui/styles.py` holds only the few CSS rules native widgets cannot express.
 
 ## Key Conventions
 
@@ -77,10 +80,13 @@ The system is **fail-closed**: unset or unknown values block live calls.
 
 - The public deployment must set `SEMANTICMAIL_RUNTIME = "public_demo"` in `.streamlit/secrets.toml`.
 - For local dev: `export SEMANTICMAIL_RUNTIME=local_dev` before `streamlit run`.
-- CLI warmers (`warm_cache.py`, `warm_cache_v2.py`, `warm_cache_ablation.py`,
-  `batch_cache_fill.py`, `run_agent.py`) set `SEMANTICMAIL_RUNTIME=cli_warmer`
-  inside their `if __name__ == "__main__":` block — so importing them as
-  modules does NOT authorize live calls.
+- CLI warmers (`batch_cache_fill.py`, `run_agent.py`) set
+  `SEMANTICMAIL_RUNTIME=cli_warmer` inside their `if __name__ == "__main__":`
+  block — so importing them as modules does NOT authorize live calls.
+  `warm_cache.py` (and its `warm_cache_v2.py` / `warm_cache_ablation.py`
+  wrappers) is read-only by default and only opts into `cli_warmer` when run
+  with `--fill-missing`; an explicit `SEMANTICMAIL_RUNTIME` already in the
+  environment is respected.
 
 ### Per-session rate limit
 
@@ -92,17 +98,27 @@ are not constrained.
 
 ### Paste mode
 
-"✍️ Paste your own email..." is visible in the sidebar only when
+"Paste your own email…" is visible in the sidebar only when
 `SEMANTICMAIL_RUNTIME=local_dev`. The public demo is cache-only and does
 not expose ad-hoc email analysis.
 
 ### Tests
 
 `email-agent/tests/` contains pytest tests (mocked at the `call_llm` /
-`call_baseline_llm` boundary, NOT at the OpenAI client) covering: cache-hit
-no-network, public_demo/unset/unknown block-on-miss, local_dev
-calls-network-once, cli_warmer bypass, baseline routing, rate-limit cap,
-default-load dispatch, and Simulator/Baseline zero-calls-before-Generate.
+`call_baseline_llm` boundary, NOT at the OpenAI client):
+
+- `test_runtime_guards.py` — cache-hit no-network, public_demo/unset/unknown
+  block-on-miss, local_dev calls-network-once, cli_warmer bypass, baseline
+  routing, rate-limit cap, `peek_cached` read-only, malformed-file-is-a-miss,
+  default load (PIC Analysis from cache, zero calls, no Generate control),
+  public_demo cache-miss states, local_dev Generate only on a miss.
+- `test_demo_coverage.py` — the pytest mirror of `warm_cache.py --check`:
+  every mandatory request cached for every thread, plus an AppTest pass over
+  all 15 scenarios × 5 sections with zero network calls. Uses the real
+  `data/cache/`, so it fails when a prompt change moves a cache key.
+- `test_presentation.py` — label vocabularies (risk vs urgency vs strategy
+  risk), HTML escaping, scenario-label round trip, PIC alignment by
+  `email_index`, empty/malformed strategies and drafts, draft-tier resolution.
 
 ```
 cd email-agent

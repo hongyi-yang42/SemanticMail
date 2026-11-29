@@ -1,273 +1,256 @@
-"""Tab 5 — Ablation Comparison (3 conditions side by side)."""
+"""Section — Ablation (three prompting conditions side by side).
+
+A: Full PIC (Grice + Brown & Levinson + Spencer-Oatey)
+B: Generic subtext analysis, no theoretical framing
+C: No analysis framing ("review this thread")
+
+All three share one JSON schema. This section reports what each condition
+returned; it does not argue that one condition is better.
+"""
 
 from __future__ import annotations
 
 import json
-import os
-from typing import Any
+from typing import Any, Optional
 
 import streamlit as st
 
-from llm.cache import _cache_key
-from prompts.ablation import (
-    ABLATION_SYSTEM_PROMPT,
-    NO_ANALYSIS_SYSTEM_PROMPT,
-    format_ablation_user_prompt,
-    format_no_analysis_user_prompt,
-)
-from prompts.subtext import SUBTEXT_SYSTEM_PROMPT, format_subtext_user_prompt
-from ui.components import risk_badge
+from prompts.requests import ablation_requests, pic_request
+from ui.components import UNKNOWN_LABEL, cached_text, escape, risk_pill
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
+CONDITION_LABELS = {
+    "subtext": "A · Full PIC",
+    "ablation_B_generic": "B · Generic",
+    "ablation_C_no_analysis": "C · No framing",
+}
 
-MODEL = "deepseek-chat"
-
-CONDITIONS = [
-    ("A: Full PIC", "A_full_pic", SUBTEXT_SYSTEM_PROMPT, format_subtext_user_prompt),
-    ("B: Generic", "B_generic", ABLATION_SYSTEM_PROMPT, format_ablation_user_prompt),
-    ("C: No Framing", "C_no_analysis", NO_ANALYSIS_SYSTEM_PROMPT, format_no_analysis_user_prompt),
-]
+CONDITION_NOTES = {
+    "subtext": "Structured 4-layer prompt naming Grice, Brown & Levinson and Spencer-Oatey.",
+    "ablation_B_generic": "Asked to analyse subtext and social dynamics without the frameworks.",
+    "ablation_C_no_analysis": "Asked only to review the thread; same JSON schema demanded.",
+}
 
 _RISK_ORDER = {"safe": 0, "caution": 1, "warning": 2, "critical": 3}
 
-_RISK_COLORS = {
-    "safe": "#28a745",
-    "caution": "#d39e00",
-    "warning": "#fd7e14",
-    "critical": "#dc3545",
-    "N/A": "#9e9e9e",
-}
-
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Loading / extraction
 # ---------------------------------------------------------------------------
 
 
-def _load_result(sys_prompt: str, fmt_fn, thread: dict) -> dict | None:
-    """Load a cached ablation result, returning parsed JSON or None."""
-    user_prompt = fmt_fn(thread)
-    key = _cache_key(sys_prompt, user_prompt, 0.3, MODEL)
-    from llm.cache import _cache_path
+def _load(request) -> tuple[Optional[str], Optional[dict[str, Any]], bool]:
+    """Return ``(raw_text, parsed, is_malformed)`` for one condition.
 
-    path = _cache_path(key)
-    if not os.path.exists(path):
-        return None
-    with open(path, "r", encoding="utf-8") as f:
-        raw = json.load(f)
-    text = raw.get("response", "")
+    ``raw_text`` is ``None`` when nothing is cached; ``parsed`` is ``None``
+    when the cached text is not a JSON object (``is_malformed`` then True).
+    """
+    raw = cached_text(request)
+    if raw is None:
+        return None, None, False
     try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return {"_raw": text}
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw, None, True
+    if not isinstance(parsed, dict):
+        return raw, None, True
+    return raw, parsed, False
 
 
-def _extract(analysis: dict | None) -> dict:
-    """Extract comparison fields from a parsed analysis."""
-    if not analysis or "_raw" in analysis:
+def _count_signals(per_email: Any) -> Optional[int]:
+    """Number of Gricean violations + indirect speech acts across the thread.
+    ``None`` when the response carries no per-email list at all, so an
+    unavailable count never displays as zero."""
+    if not isinstance(per_email, list):
+        return None
+    total = 0
+    for email in per_email:
+        if not isinstance(email, dict):
+            continue
+        pi = email.get("pragmatic_inference")
+        pi = pi if isinstance(pi, dict) else {}
+        violations = pi.get("gricean_violations")
+        acts = pi.get("indirect_speech_acts")
+        total += len(violations if isinstance(violations, list) else [])
+        total += len(acts if isinstance(acts, list) else [])
+    return total
+
+
+def _extract(analysis: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Fields shown in the comparison grid for one condition."""
+    if not analysis:
         return {
-            "risk": "N/A",
-            "signals": 0,
+            "risk": None,
+            "signals": None,
             "tones": [],
-            "tones_str": "N/A",
-            "key_observation": "No analysis available.",
+            "key_observation": None,
+            "per_email": [],
         }
 
-    thread_level = analysis.get("thread_level", {})
-    per_email = analysis.get("per_email_analysis", [])
+    thread_level = analysis.get("thread_level")
+    thread_level = thread_level if isinstance(thread_level, dict) else {}
+    per_email = analysis.get("per_email_analysis")
+    per_email = per_email if isinstance(per_email, list) else []
+    tones = thread_level.get("tone_trajectory")
+    tones = [str(t) for t in tones] if isinstance(tones, list) else []
 
-    risk = thread_level.get("overall_risk", "N/A")
-    tones = thread_level.get("tone_trajectory", [])
+    risk = thread_level.get("overall_risk")
+    risk = str(risk) if risk is not None else None
 
-    signal_count = 0
+    # Pick the implicature from the email with the most signals; fall back to
+    # the dominant politeness strategy or the thread recommendation.
     best_observation = ""
-    best_signal_count = 0
+    best_count = -1
     for email in per_email:
-        pi = email.get("pragmatic_inference", {})
-        violations = pi.get("gricean_violations", [])
-        speech_acts = pi.get("indirect_speech_acts", [])
-        signal_count += len(violations) + len(speech_acts)
-
-        imp = pi.get("implicature", "").strip()
-        if imp and len(violations) + len(speech_acts) > best_signal_count:
-            best_signal_count = len(violations) + len(speech_acts)
+        if not isinstance(email, dict):
+            continue
+        pi = email.get("pragmatic_inference")
+        pi = pi if isinstance(pi, dict) else {}
+        count = len(pi.get("gricean_violations") or []) + len(pi.get("indirect_speech_acts") or [])
+        imp = str(pi.get("implicature") or "").strip()
+        if imp and count > best_count:
+            best_count = count
             best_observation = imp
-
     if not best_observation:
-        strategies = []
-        for email in per_email:
-            sd = email.get("social_dynamics", {})
-            s = sd.get("politeness_strategy", "")
-            if s:
-                strategies.append(s)
+        strategies = [
+            str(email.get("social_dynamics", {}).get("politeness_strategy"))
+            for email in per_email
+            if isinstance(email, dict) and isinstance(email.get("social_dynamics"), dict)
+            and email["social_dynamics"].get("politeness_strategy")
+        ]
         if strategies:
             best_observation = f"Dominant strategy: {max(set(strategies), key=strategies.count)}"
         elif thread_level.get("recommended_strategy"):
-            best_observation = thread_level["recommended_strategy"][:120]
+            best_observation = str(thread_level["recommended_strategy"])[:160]
 
     return {
         "risk": risk,
-        "signals": signal_count,
+        "signals": _count_signals(per_email),
         "tones": tones,
-        "tones_str": " → ".join(tones) if tones else "N/A",
-        "key_observation": best_observation or "No key observation.",
+        "key_observation": best_observation or None,
+        "per_email": per_email,
     }
 
 
-def _risk_badge_html(level: str) -> str:
-    color = _RISK_COLORS.get(level, "#9e9e9e")
-    label = level.upper()
-    return (
-        f'<span style="background-color:{color}; color:white; padding:4px 12px; '
-        f'border-radius:12px; font-size:0.9em; font-weight:600;">{label}</span>'
-    )
+# ---------------------------------------------------------------------------
+# Divergence note — descriptive only
+# ---------------------------------------------------------------------------
 
 
-def _divergence_summary(extracts: dict[str, dict]) -> str | None:
-    """Return a human-readable divergence note, or None if all agree."""
-    risks = {k: v["risk"] for k, v in extracts.items()}
-    unique_risks = set(risks.values())
-
-    if len(unique_risks) <= 1:
+def _divergence_summary(
+    extracts: dict[str, dict[str, Any]], labels: dict[str, str]
+) -> Optional[str]:
+    """Describe how the risk labels differ across loaded conditions, or
+    ``None`` when fewer than two loaded conditions carry a risk label.
+    ``labels`` maps request names to the display labels shown above each
+    column, so the note reads the same way the grid does."""
+    risks = {labels.get(key, key): ext["risk"] for key, ext in extracts.items() if ext["risk"]}
+    if len(risks) < 2:
         return None
-
-    risk_levels = sorted(
-        [(k, v) for k, v in risks.items()],
-        key=lambda x: _RISK_ORDER.get(x[1], -1),
-        reverse=True,
+    if len(set(risks.values())) <= 1:
+        return None
+    ordered = sorted(risks.items(), key=lambda kv: _RISK_ORDER.get(str(kv[1]).lower(), -1), reverse=True)
+    highest_label, highest = ordered[0]
+    lowest_label, lowest = ordered[-1]
+    return (
+        f"Risk labels differ: {escape(highest_label)} = **{escape(highest)}**, "
+        f"{escape(lowest_label)} = **{escape(lowest)}**. Single runs at temperature 0.3; "
+        f"treat the difference as an observation, not a measured effect."
     )
-    highest_cond, highest_risk = risk_levels[0]
-    lowest_cond, lowest_risk = risk_levels[-1]
 
-    base = f"{highest_cond} = **{highest_risk}** vs {lowest_cond} = **{lowest_risk}**"
-    if highest_cond == "A: Full PIC":
-        return (
-            f"{base} — the PIC framework detected social-pressure escalation "
-            f"that generic analysis missed."
+
+# ---------------------------------------------------------------------------
+# Renderers
+# ---------------------------------------------------------------------------
+
+
+def _render_condition(label: str, note: str, raw: Optional[str], analysis: Optional[dict[str, Any]], ext: dict[str, Any]) -> None:
+    with st.container(border=True):
+        st.markdown(f"**{escape(label)}**")
+        st.caption(note)
+
+        if raw is None:
+            st.caption("Not precomputed for this scenario.")
+            return
+        if analysis is None:
+            st.caption("The precomputed response is not valid JSON.")
+            with st.expander("Raw response"):
+                st.code(raw, language="json")
+            return
+
+        st.markdown(
+            f"Risk level:&nbsp; {risk_pill(ext['risk']) if ext['risk'] else escape(UNKNOWN_LABEL)}",
+            unsafe_allow_html=True,
         )
-    elif highest_cond == "B: Generic":
-        return f"{base} — Generic subtext analysis flagged higher risk than the structured PIC."
-    else:
-        return f"{base} — No-framing review flagged the highest risk."
+        signals = ext["signals"]
+        st.metric("Pragmatic signals", str(signals) if signals is not None else UNKNOWN_LABEL)
+        st.caption("Gricean violations + indirect speech acts across the thread")
 
+        st.markdown("**Tone trajectory**")
+        tones = ext["tones"]
+        if tones:
+            st.markdown(" → ".join(escape(t) for t in tones))
+        else:
+            st.caption(UNKNOWN_LABEL)
 
-# ---------------------------------------------------------------------------
-# Main render function
-# ---------------------------------------------------------------------------
+        st.markdown("**Key observation**")
+        if ext["key_observation"]:
+            st.write(ext["key_observation"])
+        else:
+            st.caption(UNKNOWN_LABEL)
+
+        if ext["per_email"]:
+            with st.expander("Per-email detail"):
+                for email in ext["per_email"]:
+                    if not isinstance(email, dict):
+                        continue
+                    pos = email.get("email_index", "?")
+                    risk = str(email.get("risk_level") or UNKNOWN_LABEL)
+                    st.markdown(f"**Email {escape(pos)} · {escape(email.get('from', 'Unknown'))}** · {escape(risk)}")
+                    pi = email.get("pragmatic_inference")
+                    pi = pi if isinstance(pi, dict) else {}
+                    imp = str(pi.get("implicature") or "").strip()
+                    if imp:
+                        st.markdown(f"*Implicature:* {imp}")
+                    for v in pi.get("gricean_violations") or []:
+                        if isinstance(v, dict):
+                            st.markdown(f"- {escape(str(v.get('maxim', '?')).capitalize())}: {v.get('description', '')}")
+                        else:
+                            st.markdown(f"- {v}")
+                    st.markdown("")
 
 
 def render_ablation_tab(thread_data: dict) -> None:
-    """Render the Ablation Comparison tab (Tab 5)."""
-    st.markdown("## ⚖️ Ablation Comparison")
+    """Render the Ablation section."""
+    st.markdown("## Ablation")
     st.caption(
-        "Three conditions compared: **A) Full PIC** (Grice + Brown & Levinson + Spencer-Oatey), "
-        "**B) Generic** subtext analysis, **C) No framing** (plain review). "
-        "Same JSON schema enforced across all conditions."
+        "The same thread analysed under three prompting conditions with the same "
+        "JSON schema enforced. One precomputed run per condition."
     )
 
-    # --- Load all 3 conditions ---
-    extracts: dict[str, dict] = {}
-    raw_analyses: dict[str, dict | None] = {}
+    pic = pic_request(thread_data)
+    requests = {"subtext": pic, "ablation_B_generic": None, "ablation_C_no_analysis": None}
+    b, c = ablation_requests(thread_data)
+    requests["ablation_B_generic"] = b
+    requests["ablation_C_no_analysis"] = c
 
-    for label, _, sys_prompt, fmt_fn in CONDITIONS:
-        analysis = _load_result(sys_prompt, fmt_fn, thread_data)
-        raw_analyses[label] = analysis
-        extracts[label] = _extract(analysis)
+    raws: dict[str, Optional[str]] = {}
+    analyses: dict[str, Optional[dict[str, Any]]] = {}
+    extracts: dict[str, dict[str, Any]] = {}
+    for key, request in requests.items():
+        raw, analysis, _ = _load(request)
+        raws[key] = raw
+        analyses[key] = analysis
+        extracts[key] = _extract(analysis)
 
-    # --- Check if any data loaded ---
-    loaded_count = sum(1 for v in raw_analyses.values() if v is not None)
-    if loaded_count == 0:
-        st.warning(
-            "No ablation caches found for this thread. "
-            "Run `warm_cache_ablation.py` to generate them."
-        )
+    if all(raw is None for raw in raws.values()):
+        st.info("No ablation results are precomputed for this scenario.")
         return
 
-    # --- Divergence banner ---
-    div_note = _divergence_summary(extracts)
+    div_note = _divergence_summary(extracts, CONDITION_LABELS)
     if div_note:
-        st.markdown(
-            '<div style="background-color:#fff3cd; border-left:4px solid #d39e00; '
-            'padding:10px 14px; border-radius:6px; margin-bottom:16px;">'
-            f'<b>Divergence detected:</b> {div_note}</div>',
-            unsafe_allow_html=True,
-        )
-    else:
-        risks = [v["risk"] for v in extracts.values()]
-        st.markdown(
-            '<div style="background-color:#d4edda; border-left:4px solid #28a745; '
-            'padding:10px 14px; border-radius:6px; margin-bottom:16px;">'
-            f'<b>All conditions agree:</b> risk = **{risks[0]}**</div>',
-            unsafe_allow_html=True,
-        )
+        st.markdown(div_note)
 
-    # --- 3-column layout ---
-    cols = st.columns(3)
-
-    for i, (label, _, _, _) in enumerate(CONDITIONS):
-        ext = extracts[label]
-        analysis = raw_analyses[label]
-
-        with cols[i]:
-            # Condition header
-            st.markdown(f"### {label}")
-
-            if analysis is None:
-                st.info("Cache not found for this condition.")
-                continue
-
-            # Risk badge
-            risk_html = _risk_badge_html(ext["risk"])
-            st.markdown(
-                f'<div style="margin-bottom:8px;">Risk Level: {risk_html}</div>',
-                unsafe_allow_html=True,
-            )
-
-            # Signal count
-            st.metric("Pragmatic Signals", ext["signals"])
-
-            # Tone trajectory
-            st.markdown("**Tone Trajectory:**")
-            tones = ext["tones"]
-            if tones:
-                cols_tone = st.columns(len(tones) * 2 - 1)
-                for j, tone in enumerate(tones):
-                    with cols_tone[j * 2]:
-                        st.markdown(
-                            f'<div style="text-align:center; font-size:0.85em;">{tone.title()}</div>',
-                            unsafe_allow_html=True,
-                        )
-                    if j < len(tones) - 1:
-                        with cols_tone[j * 2 + 1]:
-                            st.markdown(
-                                '<div style="text-align:center; color:#999;">→</div>',
-                                unsafe_allow_html=True,
-                            )
-            else:
-                st.caption("N/A")
-
-            st.markdown("---")
-
-            # Key observation
-            st.markdown("**Key Observation:**")
-            st.caption(ext["key_observation"])
-
-            # Expandable raw detail
-            if analysis and "_raw" not in analysis:
-                per_email = analysis.get("per_email_analysis", [])
-                with st.expander("Full detail"):
-                    for email in per_email:
-                        sender = email.get("from", "Unknown")
-                        risk = email.get("risk_level", "N/A")
-                        st.markdown(f"**Email {email.get('email_index', '?')} — {sender}** [{risk}]")
-                        pi = email.get("pragmatic_inference", {})
-                        imp = pi.get("implicature", "")
-                        if imp:
-                            st.markdown(f"*Implicature:* {imp}")
-                        violations = pi.get("gricean_violations", [])
-                        if violations:
-                            for v in violations:
-                                st.markdown(f"- {v.get('maxim', '?')}: {v.get('description', '')}")
-                        st.markdown("")
+    cols = st.columns(len(requests))
+    for col, (key, label) in zip(cols, CONDITION_LABELS.items()):
+        with col:
+            _render_condition(label, CONDITION_NOTES[key], raws[key], analyses[key], extracts[key])

@@ -81,18 +81,24 @@ The app runs in **three modes**, selected from the sidebar:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Sidebar radio: [🎭 Demo Mode | 📬 Inbox Simulator | 📊 Real Dashboard] │
+│  Sidebar radio: [Scenario Explorer | Inbox Simulator | Real Data Dashboard] │
 └─────────────────────────────────────────────────────────────────────────┘
 
-🎭 Demo Mode (default) — 15 synthetic threads, 5 tabs
-    Overview │ Subtext │ Simulator │ Baseline Comparison │ Ablation
+Scenario Explorer (default) — 15 synthetic threads, 5 sections, all precomputed
+    PIC Analysis │ Reply Comparison │ Reply Strategies │ Thread Overview │ Ablation
 
-📬 Inbox Simulator Mode — Jeff Dasovich's 401-email Enron inbox
-    Browse → Triage → PIC → Memory Recall → Draft Critique (full-screen)
+Inbox Simulator — Jeff Dasovich's 401-email Enron inbox
+    Browse → Triage → PIC → Memory Recall → Drafts (full-screen)
 
-📊 Real Data Dashboard — pipeline output browser
+Real Data Dashboard — pipeline output browser
     Contacts │ Obligations │ Threads │ Triage results (full-screen)
 ```
+
+Every result in the Scenario Explorer is read from `email-agent/data/cache/`;
+nothing is sent to a model at view time. `python warm_cache.py` (read-only)
+reports which requests are cached, and `python warm_cache.py --fill-missing`
+generates only the missing ones. The public deployment runs with
+`SEMANTICMAIL_RUNTIME=public_demo`, which refuses any cache miss.
 
 ### Sprint-by-sprint data flow
 
@@ -246,9 +252,9 @@ email-agent/
 ├── self_consistency.py          # Cold vs scaffolded spread across temperatures
 ├── report.py                    # Full pipeline summary (triage funnel, costs, ledger)
 ├── batch_cache_fill.py          # Simulator cache warmer (--fill-gaps mode)
-├── warm_cache.py                # DeepSeek cache warmer (Sprint 1 demos)
-├── warm_cache_v2.py             # GPT-OSS baseline cache warmer
-├── warm_cache_ablation.py       # 3-condition × 15-thread ablation warmer
+├── warm_cache.py                # Demo cache tool: --check (read-only) / --validate / --fill-missing
+├── warm_cache_v2.py             # Same tool restricted to the GPT-OSS baseline
+├── warm_cache_ablation.py       # Same tool restricted to the 3 ablation conditions
 ├── view_ablation.py             # Ablation results side-by-side viewer
 │
 ├── data/
@@ -272,7 +278,8 @@ email-agent/
 │   ├── triage.py                # Cheap per-email triage (cascade gate)
 │   ├── obligation.py            # Obligation extraction (direction/ask/deadline/obligor)
 │   ├── memory_context.py        # Evidence-only memory block builder (anti-leakage)
-│   └── baseline_gptoss.py       # Minimal GPT-OSS baseline prompt
+│   ├── baseline_gptoss.py       # Minimal GPT-OSS baseline prompt
+│   └── requests.py              # Canonical request list shared by UI + cache tooling (defines cache keys)
 │
 ├── memory/                      # Pipeline state (Enron corpus)
 │   ├── emails.json              # 401 inbound emails (dasovich-j)
@@ -291,13 +298,13 @@ email-agent/
 │   └── simulator_cache.json    # Pre-warmed Inbox Simulator cache: triage + PIC + memory + COLD/SCAFFOLDED drafts (Enron 401-email corpus)
 │
 └── ui/
-    ├── components.py            # Shared UI components (cards, badges, risk styling)
-    ├── styles.py                # CSS injection (theme-aware variables)
-    ├── overview_tab.py          # Demo Mode Tab 1: Thread overview
-    ├── subtext_tab.py           # Demo Mode Tab 2: PIC analysis with tone trajectory
-    ├── simulator_tab.py         # Demo Mode Tab 3: 3-strategy reply simulator
-    ├── draft_tab.py             # Demo Mode Tab 4: Naive vs. smart draft comparison
-    ├── ablation_tab.py          # Demo Mode Tab 5: 3-condition ablation comparison
+    ├── components.py            # Shared UI components (email cards, risk/tone labels, cache-first loading)
+    ├── styles.py                # Minimal CSS: page padding, wrapped email text, left-aligned buttons
+    ├── subtext_tab.py           # PIC Analysis (default section): email ↔ analysis aligned by email_index
+    ├── draft_tab.py             # Reply Comparison: literal-only vs pragmatics-aware drafts (+ optional GPT-OSS)
+    ├── simulator_tab.py         # Reply Strategies: 3 alternative replies with summary table
+    ├── overview_tab.py          # Thread Overview: scenario, emails, classification, tasks, summary
+    ├── ablation_tab.py          # Ablation: 3 prompting conditions side by side, descriptive only
     ├── inbox_simulator.py       # Inbox Simulator mode (full-screen, 401 Enron emails)
     └── real_data_tab.py         # Real Data Dashboard mode (full-screen pipeline browser)
 ```

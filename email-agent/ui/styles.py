@@ -1,64 +1,57 @@
-"""CSS injection for SemanticMail."""
+"""CSS injection for SemanticMail.
+
+Only what native Streamlit widgets cannot express: page padding, literal
+wrapped email text, and left-aligned button text (the inbox list reads as
+email rows). Everything else uses theme variables and native containers so
+light/dark and narrow layouts keep working.
+"""
 
 import streamlit as st
 
 
 def inject_styles() -> None:
-    """Inject custom CSS styles into the Streamlit app."""
+    """Inject the few custom CSS rules the app needs."""
     st.markdown(
         """
         <style>
-        /* Risk level colors */
-        .risk-low { color: #28a745; font-weight: bold; }
-        .risk-medium { color: #d39e00; font-weight: bold; }
-        .risk-high { color: #fd7e14; font-weight: bold; }
-        .risk-critical { color: #dc3545; font-weight: bold; }
-
-        /* Card styling */
-        .email-card {
-            border: 1px solid #e0e0e0;
-            border-radius: 8px;
-            padding: 16px;
-            margin-bottom: 12px;
-            background-color: #fafafa;
-        }
-
-        .email-card:hover {
-            border-color: #4a90d9;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-        }
-
-        /* General spacing */
         .block-container {
             padding-top: 2rem;
             padding-bottom: 2rem;
+            max-width: 1400px;
         }
 
-        /* Expander styling */
-        .streamlit-expanderHeader {
-            font-size: 1rem;
-            font-weight: 500;
+        /* Narrow screens: the collapsed-sidebar control sits over the top-left
+           of the main area; keep the section switcher clear of it. */
+        @media (max-width: 640px) {
+            .block-container {
+                padding-top: 3.4rem;
+            }
         }
 
-        /* Metric cards */
-        [data-testid="stMetricValue"] {
-            font-size: 1.2rem;
+        /* Literal email text: no markdown, wraps at container width */
+        .sm-email-body {
+            white-space: pre-wrap;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+            line-height: 1.55;
+            margin-top: 0.4rem;
+        }
+        .sm-email-meta {
+            font-size: 0.85em;
+            line-height: 1.5;
+        }
+        .sm-email-meta-key {
+            display: inline-block;
+            min-width: 3.6em;
+            opacity: 0.65;
         }
 
-        /* Inbox row buttons — left-align text for email-list feel */
+        /* Inbox Simulator: email-list rows read left-to-right. Streamlit does
+           not nest widgets inside markdown HTML, so this cannot be scoped to
+           the list; it only changes alignment, never visibility or size. */
         .stButton > button {
             text-align: left !important;
             justify-content: flex-start !important;
-        }
-
-        /* Tabs styling — flatter, less boxed */
-        .stTabs [data-testid="stTabNav"] {
-            gap: 2px;
-        }
-        .stTabs [role="tab"] {
-            padding: 6px 14px;
-            font-size: 0.85em;
-            border-radius: 6px 6px 0 0;
         }
         </style>
         """,

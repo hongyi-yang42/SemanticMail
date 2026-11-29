@@ -95,6 +95,35 @@ def _cache_path(key: str) -> str:
     return os.path.join(CACHE_DIR, f"{key}.json")
 
 
+def _read_cache(path: str) -> Optional[str]:
+    """Return the cached response text at ``path``, or ``None`` when the file
+    is absent, unreadable, malformed, or holds an empty response. A bad file
+    is treated exactly like a miss so it can never surface as a result."""
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        response = data["response"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(response, str) or not response.strip():
+        return None
+    return response
+
+
+def peek_cached(
+    system_prompt: str, user_prompt: str, temperature: float = 0.3, model: str = "deepseek-chat"
+) -> Optional[str]:
+    """Read-only cache lookup for one request.
+
+    Returns the cached response text, or ``None`` on a miss. Never touches
+    the network, never writes, never raises — the UI uses this to decide
+    whether a precomputed result exists before offering any live-call path.
+    """
+    return _read_cache(_cache_path(_cache_key(system_prompt, user_prompt, temperature, model)))
+
+
 def cached_call_llm(
     system_prompt: str, user_prompt: str, temperature: float = 0.3, model: str = "deepseek-chat"
 ) -> str:
@@ -122,11 +151,10 @@ def cached_call_llm(
     key = _cache_key(system_prompt, user_prompt, temperature, model)
     path = _cache_path(key)
 
-    # Cache hit
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data["response"]
+    # Cache hit (a malformed or empty file counts as a miss)
+    cached = _read_cache(path)
+    if cached is not None:
+        return cached
 
     # Cache miss — authorize live call
     _assert_live_ok()
@@ -165,10 +193,9 @@ def cached_call_llm_with_usage(
     key = _cache_key(system_prompt, user_prompt, temperature, model)
     path = _cache_path(key)
 
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        response_text = data["response"]
+    cached = _read_cache(path)
+    if cached is not None:
+        response_text = cached
         est_in = max(1, (len(system_prompt) + len(user_prompt)) // 4)
         est_out = max(1, len(response_text) // 4)
         return response_text, {
@@ -223,11 +250,10 @@ def cached_call_baseline_llm(
     key = _cache_key(system_prompt, user_prompt, temperature, model)
     path = _cache_path(key)
 
-    # Cache hit
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data["response"]
+    # Cache hit (a malformed or empty file counts as a miss)
+    cached = _read_cache(path)
+    if cached is not None:
+        return cached
 
     # Cache miss — authorize live call
     _assert_live_ok()

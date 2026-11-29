@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 from typing import Any, Callable, Optional, TypeVar
 
@@ -10,160 +11,289 @@ import streamlit as st
 
 T = TypeVar("T")
 
-
 # ---------------------------------------------------------------------------
-# Emoji helpers
+# Label vocabularies — one badge map per prompt vocabulary
 # ---------------------------------------------------------------------------
 
-_TONE_EMOJI_MAP: dict[str, str] = {
-    "formal": "🎩",
-    "friendly": "😊",
-    "neutral": "😐",
-    "cold": "❄️",
-    "urgent": "🔥",
-    "enthusiastic": "🎉",
-    "polite": "🙏",
-    "hesitant": "🤔",
-    "frustrated": "😤",
-    "indirect": "🔄",
-}
-
+#: PIC ``risk_level`` / ``overall_risk`` (prompts/subtext.py, prompts/ablation.py)
+RISK_LEVELS: tuple[str, ...] = ("safe", "caution", "warning", "critical")
 _RISK_BADGE_MAP: dict[str, str] = {
-    "low": "🟢 Low",
-    "medium": "🟡 Medium",
-    "high": "🟠 High",
-    "critical": "🔴 Critical",
+    "safe": "Safe",
+    "caution": "Caution",
+    "warning": "Warning",
+    "critical": "Critical",
+}
+_RISK_COLORS: dict[str, str] = {
+    "safe": "#2e9e5b",
+    "caution": "#c99700",
+    "warning": "#e07b1a",
+    "critical": "#c8373d",
+    "unknown": "#8a8f98",
 }
 
+#: classify ``urgency`` (prompts/classify.py) — a different scale from risk
+_URGENCY_BADGE_MAP: dict[str, str] = {
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "critical": "Critical",
+}
 
-def tone_emoji(tone_label: str) -> str:
-    """Return an emoji representing the given tone label."""
-    return _TONE_EMOJI_MAP.get(tone_label.lower(), "💬")
+#: PIC ``tone_label`` (prompts/subtext.py)
+_TONE_COLORS: dict[str, str] = {
+    "enthusiastic": "#2e9e5b",
+    "warm": "#7cb342",
+    "neutral": "#8a8f98",
+    "cool": "#4a90d2",
+    "evasive": "#e0a01a",
+    "hostile": "#c8373d",
+}
+
+#: PIC ``politeness_strategy`` (prompts/subtext.py)
+POLITENESS_LABELS: dict[str, str] = {
+    "bald_on_record": "Bald on record",
+    "positive_politeness": "Positive politeness",
+    "negative_politeness": "Negative politeness",
+    "off_record": "Off record",
+    "avoidance": "Avoidance",
+}
+
+#: simulate ``risk_assessment`` (prompts/simulate.py)
+_STRATEGY_RISK_COLORS: dict[str, str] = {
+    "low_risk": "#2e9e5b",
+    "medium_risk": "#c99700",
+    "high_risk": "#c8373d",
+}
+
+UNKNOWN_LABEL = "Not available"
+
+
+def escape(value: Any) -> str:
+    """HTML-escape any value before it goes into an ``unsafe_allow_html``
+    string. Model output and email text are untrusted markup."""
+    return html.escape(str(value), quote=True)
+
+
+def risk_label(level: Any) -> str:
+    """Canonical display label for a risk level; unknown values stay visible
+    as-is instead of silently reading ``safe``."""
+    key = str(level or "").strip().lower()
+    return _RISK_BADGE_MAP.get(key, UNKNOWN_LABEL if not key else str(level))
+
+
+def risk_color(level: Any) -> str:
+    return _RISK_COLORS.get(str(level or "").strip().lower(), _RISK_COLORS["unknown"])
+
+
+def pill(text: Any, color: str) -> str:
+    """A small coloured label. Used for risk, tone and strategy-risk only."""
+    return (
+        f'<span style="display:inline-block;background:{color};color:#fff;'
+        f'padding:1px 8px;border-radius:10px;font-size:0.78em;font-weight:600;'
+        f'vertical-align:middle;white-space:nowrap">{escape(text)}</span>'
+    )
+
+
+def risk_pill(level: Any) -> str:
+    return pill(risk_label(level).upper(), risk_color(level))
 
 
 def risk_badge(risk_level: str) -> str:
-    """Return a colored emoji badge for the given risk level."""
-    return _RISK_BADGE_MAP.get(risk_level.lower(), "⚪ Unknown")
+    """Plain-text risk badge for markdown contexts."""
+    return _RISK_BADGE_MAP.get(str(risk_level or "").lower(), UNKNOWN_LABEL)
+
+
+def urgency_badge(urgency: str) -> str:
+    """Plain-text urgency badge (``low|medium|high|critical``)."""
+    return _URGENCY_BADGE_MAP.get(str(urgency or "").lower(), UNKNOWN_LABEL)
+
+
+def tone_label(tone: Any) -> str:
+    key = str(tone or "").strip().lower()
+    return key.replace("_", " ").capitalize() if key else UNKNOWN_LABEL
+
+
+def tone_pill(tone: Any) -> str:
+    key = str(tone or "").strip().lower()
+    return pill(tone_label(key), _TONE_COLORS.get(key, _RISK_COLORS["unknown"]))
+
+
+def strategy_risk_pill(level: Any) -> str:
+    key = str(level or "").strip().lower()
+    if key not in _STRATEGY_RISK_COLORS:
+        return escape(UNKNOWN_LABEL)
+    return pill(key.replace("_", " ").capitalize(), _STRATEGY_RISK_COLORS[key])
+
+
+def sender_name(from_field: Any) -> str:
+    """Display name part of ``Name <addr>``."""
+    return str(from_field or "Unknown").split("<")[0].strip() or "Unknown"
 
 
 # ---------------------------------------------------------------------------
-# Card components
+# Email rendering
 # ---------------------------------------------------------------------------
 
 
-def email_card(msg: dict[str, Any], index: int) -> None:
-    """Render a single email message as an expandable card.
+def email_body(text: Any) -> None:
+    """Render email text literally (no markdown) with wrapping."""
+    st.markdown(
+        f'<div class="sm-email-body">{escape(text or "")}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def email_header(msg: dict[str, Any]) -> None:
+    """From / To / CC / Date / Subject lines, skipping absent fields."""
+    rows = [
+        ("From", msg.get("from")),
+        ("To", msg.get("to")),
+        ("CC", msg.get("cc")),
+        ("Date", msg.get("date")),
+        ("Subject", msg.get("subject")),
+    ]
+    lines = [
+        f'<div class="sm-email-meta"><span class="sm-email-meta-key">{escape(k)}</span> {escape(v)}</div>'
+        for k, v in rows
+        if v
+    ]
+    st.markdown("".join(lines), unsafe_allow_html=True)
+
+
+def email_card(msg: dict[str, Any], index: int, show_header: bool = True) -> None:
+    """Render one email inside a bordered container.
 
     Args:
-        msg: A dict with keys ``from``, ``to``, ``date``, ``subject``, ``body``.
-        index: Zero-based index of the message in the thread.
+        msg: Dict with ``from``, ``to``, optional ``cc``, ``date``, ``subject``, ``body``.
+        index: Zero-based position in the thread.
+        show_header: Render the From/To/… block (callers that show it
+            themselves can skip it).
     """
-    sender = msg.get("from", "Unknown")
-    date = msg.get("date", "Unknown")
-    subject = msg.get("subject", "(no subject)")
-    body = msg.get("body", "")
-
-    with st.expander(f"📧 Email {index + 1} — {sender.split('<')[0].strip()} ({date})"):
-        st.markdown(f"**From:** {sender}  ")
-        st.markdown(f"**To:** {msg.get('to', 'Unknown')}  ")
-        st.markdown(f"**Date:** {date}  ")
-        st.markdown(f"**Subject:** {subject}")
-        st.divider()
-        st.text(body)
+    with st.container(border=True):
+        st.markdown(f"**Email {index + 1}** · {escape(sender_name(msg.get('from')))}")
+        if show_header:
+            email_header(msg)
+        email_body(msg.get("body", ""))
 
 
 def thread_display(messages: list[dict[str, Any]]) -> None:
-    """Render all email messages in a thread.
-
-    Args:
-        messages: List of message dicts (same format as :func:`email_card`).
-    """
+    """Render all email messages in a thread."""
     for i, msg in enumerate(messages):
         email_card(msg, i)
 
 
 # ---------------------------------------------------------------------------
-# Result renderers
+# Result renderers (Overview)
 # ---------------------------------------------------------------------------
-
-
-def render_email_message(msg: dict[str, Any]) -> None:
-    """Render a compact email message (non-expandable)."""
-    st.markdown(
-        f"**{msg.get('from', 'Unknown').split('<')[0].strip()}** "
-        f"*({msg.get('date', 'Unknown')})*"
-    )
-    st.text(msg.get("body", ""))
 
 
 def render_classification_result(result: dict[str, Any]) -> None:
     """Render classification results with formatting."""
-    col1, col2 = st.columns(2)
-    with col1:
-        st.metric("Intent", result.get("intent", "N/A"))
-    with col2:
-        st.metric("Urgency", risk_badge(result.get("urgency", "unknown")))
+    urgency = result.get("urgency")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Intent", str(result.get("intent") or UNKNOWN_LABEL))
+    c2.metric("Urgency", urgency_badge(urgency) if urgency else UNKNOWN_LABEL)
+    confidence = result.get("confidence")
+    c3.metric("Confidence", f"{confidence:.0%}" if isinstance(confidence, (int, float)) else UNKNOWN_LABEL)
 
-    if "urgency_signals" in result:
-        st.markdown("**Urgency Signals:**")
-        for signal in result["urgency_signals"]:
+    signals = result.get("urgency_signals")
+    if isinstance(signals, list) and signals:
+        st.markdown("**Urgency signals**")
+        for signal in signals:
             st.markdown(f"- {signal}")
-
-    confidence = result.get("confidence", 0)
-    st.progress(min(confidence, 1.0))
-    st.caption(f"Confidence: {confidence:.0%}")
 
 
 def render_action_items(result: dict[str, Any]) -> None:
     """Render extracted action items."""
-    items = result.get("action_items", [])
-    if not items:
-        st.info("No action items found.")
+    items = result.get("action_items")
+    if not isinstance(items, list) or not items:
+        st.caption("No action items in the precomputed result.")
         return
 
+    status_label = {
+        "pending": "Pending",
+        "completed": "Completed",
+        "blocked": "Blocked",
+        "unclear": "Unclear",
+    }
     for i, item in enumerate(items):
-        status_emoji = {
-            "pending": "⏳",
-            "completed": "✅",
-            "blocked": "🚫",
-            "unclear": "❓",
-        }.get(item.get("status", "unclear"), "❓")
-
-        with st.expander(
-            f"{status_emoji} Task {i + 1}: {item.get('task', 'Untitled')}"
-        ):
+        if not isinstance(item, dict):
+            st.markdown(f"- {item}")
+            continue
+        status = status_label.get(str(item.get("status", "unclear")).lower(), "Unclear")
+        with st.expander(f"Task {i + 1}: {item.get('task', 'Untitled')}"):
             st.markdown(f"**Owner:** {item.get('owner', 'Unassigned')}")
             st.markdown(f"**Deadline:** {item.get('deadline', 'Not specified')}")
-            st.markdown(f"**Status:** {item.get('status', 'unclear')}")
+            st.markdown(f"**Status:** {status}")
             st.markdown(f"**Source:** {item.get('source_email', 'Unknown')}")
 
 
 def render_summary(result: dict[str, Any]) -> None:
     """Render thread summary."""
-    st.markdown("### 📋 Summary")
-    st.write(result.get("summary", "No summary available."))
+    st.markdown("#### Summary")
+    st.write(result.get("summary") or "No summary in the precomputed result.")
 
-    decisions = result.get("key_decisions", [])
-    if decisions:
-        st.markdown("### ✅ Key Decisions")
-        for d in decisions:
-            st.markdown(f"- {d}")
+    for key, heading in (
+        ("key_decisions", "Key decisions"),
+        ("open_questions", "Open questions"),
+    ):
+        items = result.get(key)
+        if isinstance(items, list) and items:
+            st.markdown(f"**{heading}**")
+            for it in items:
+                st.markdown(f"- {it}")
 
-    questions = result.get("open_questions", [])
-    if questions:
-        st.markdown("### ❓ Open Questions")
-        for q in questions:
-            st.markdown(f"- {q}")
-
-    participants = result.get("participants", [])
-    if participants:
-        st.markdown("### 👥 Participants")
-        st.write(", ".join(participants))
+    participants = result.get("participants")
+    if isinstance(participants, list) and participants:
+        st.markdown(f"**Participants:** {', '.join(str(p) for p in participants)}")
 
 
 # ---------------------------------------------------------------------------
-# LLM call gating
+# LLM call gating (local development only)
 # ---------------------------------------------------------------------------
+
+
+NOT_PRECOMPUTED = "This result is not precomputed for this scenario."
+
+
+def cached_text(request: Any) -> Optional[str]:
+    """Read-only lookup of a :class:`prompts.requests.Request`."""
+    from llm.cache import peek_cached
+
+    return peek_cached(request.system_prompt, request.user_prompt, request.temperature, request.model)
+
+
+def load_or_generate(
+    request: Any,
+    *,
+    feature: str,
+    thread_data: dict,
+    button_label: str,
+    generate_fn: Callable[[], str],
+) -> Optional[str]:
+    """Return the cached response for ``request``.
+
+    On a miss this returns ``None`` in the public demo (callers render the
+    "not precomputed" note) and offers a generate button in ``local_dev``
+    only. The public demo never shows a generate control because nothing
+    there can generate anything.
+    """
+    from llm.cache import RUNTIME_LOCAL_DEV, _runtime
+
+    cached = cached_text(request)
+    if cached is not None:
+        return cached
+    if _runtime() != RUNTIME_LOCAL_DEV:
+        return None
+    return gated_call(
+        feature=feature,
+        thread_data=thread_data,
+        prompt_version=f"{request.name}|{request.temperature}",
+        model=request.model,
+        button_label=button_label,
+        placeholder="Not cached yet. Live calls are enabled in local development.",
+        generate_fn=generate_fn,
+    )
 
 
 def _gated_session_key(feature: str, thread_data: dict, prompt_version: str, model: str) -> str:
@@ -187,21 +317,10 @@ def gated_call(
 ) -> Optional[T]:
     """Render a placeholder + button; cache only successful results.
 
-    The session key is derived from ``feature``, a hash of ``thread_data``,
-    ``prompt_version``, and ``model`` so prompt or model bumps invalidate
-    stale entries.
-
-    Args:
-        feature: Short identifier of the calling feature (e.g. ``"simulator"``).
-        thread_data: The thread dict the call depends on.
-        prompt_version: A version string bumped when the prompt or temperature
-            changes.
-        model: The model identifier used in the cache key.
-        button_label: Visible button text.
-        placeholder: Visible info text rendered before the button is clicked.
-        generate_fn: Zero-arg callable that performs the call(s). Should raise
-            ``LiveCallBlockedError`` if the runtime refuses — that exception is
-            shown inline and never cached.
+    Only reached in ``local_dev``: the public demo renders cached results
+    directly and never shows a generate control. The session key is derived
+    from ``feature``, a hash of ``thread_data``, ``prompt_version`` and
+    ``model`` so prompt or model bumps invalidate stale entries.
 
     Returns:
         The cached/generated result, or ``None`` if the user hasn't clicked
@@ -215,16 +334,12 @@ def gated_call(
     if cached is not None:
         return cached  # type: ignore[no-any-return]
 
-    st.info(placeholder)
-    if st.button(button_label, key=f"btn|{key}", type="primary"):
+    st.caption(placeholder)
+    if st.button(button_label, key=f"btn|{key}"):
         try:
             result = generate_fn()
         except LiveCallBlockedError as exc:
-            st.error(
-                f"{exc}\n\n"
-                "Live analysis isn't available in the public demo for this thread. "
-                "Cached results for Threads A, B, C are available — pick one in the sidebar."
-            )
+            st.error(str(exc))
             return None
         except RateLimitError as exc:
             st.error(str(exc))

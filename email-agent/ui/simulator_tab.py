@@ -1,165 +1,199 @@
-"""Tab 3 — 🎭 Reply Simulator (Module 6)."""
+"""Section — Reply Strategies (three alternative replies for the last recipient)."""
 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Optional
 
 import streamlit as st
 
-from llm.cache import cached_call_llm
-from prompts.simulate import SIMULATE_SYSTEM_PROMPT, format_simulate_user_prompt
-from ui.components import gated_call
+from prompts.requests import strategies_request
+from ui.components import (
+    NOT_PRECOMPUTED,
+    UNKNOWN_LABEL,
+    email_body,
+    escape,
+    load_or_generate,
+    strategy_risk_pill,
+)
 
 # ---------------------------------------------------------------------------
-# Risk badge helpers
-# ---------------------------------------------------------------------------
-
-_RISK_COLORS = {
-    "low_risk": "🟢",
-    "medium_risk": "🟡",
-    "high_risk": "🔴",
-}
-
-_RISK_CSS = {
-    "low_risk": "color: #28a745; font-weight: bold;",
-    "medium_risk": "color: #d39e00; font-weight: bold;",
-    "high_risk": "color: #dc3545; font-weight: bold;",
-}
-
-_STRATEGY_ICONS = {
-    "direct": "⚡",
-    "diplomatic": "🤝",
-    "strategic_concession": "🎯",
-}
-
-# Bump when SIMULATE_SYSTEM_PROMPT or temperature changes — invalidates
-# any in-flight session_state entries so a stale result is never shown.
-_PROMPT_VERSION = "simulate_v1"
-
-
-# ---------------------------------------------------------------------------
-# Rendering helpers
+# Parsing — tolerant of empty or malformed responses
 # ---------------------------------------------------------------------------
 
 
-def _render_strategy_card(strategy: dict, index: int, is_recommended: bool) -> None:
-    """Render a single strategy in a column card."""
-    name = strategy.get("strategy_name", f"Strategy {index + 1}")
-    icon = _STRATEGY_ICONS.get(name, "💬")
-    risk = strategy.get("risk_assessment", "medium_risk")
-    risk_emoji = _RISK_COLORS.get(risk, "⚪")
-    risk_style = _RISK_CSS.get(risk, "")
+def parse_strategies(raw: str) -> Optional[dict[str, Any]]:
+    """Normalise a strategies response.
 
-    # Header with recommendation badge
-    header = f"{icon} **{name.replace('_', ' ').title()}**"
-    if is_recommended:
-        header += " ⭐"
+    Returns ``{"strategies": [dict, ...], "recommended": int | None,
+    "reasoning": str}``, or ``None`` when the response is not a JSON object.
+    Non-dict strategy entries are dropped; an out-of-range or non-integer
+    ``recommended`` becomes ``None``.
+    """
+    try:
+        result = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(result, dict):
+        return None
 
-    st.markdown(header, unsafe_allow_html=True)
+    raw_strategies = result.get("strategies")
+    if isinstance(raw_strategies, dict):
+        raw_strategies = [raw_strategies]
+    strategies = [s for s in (raw_strategies if isinstance(raw_strategies, list) else []) if isinstance(s, dict)]
 
-    # Risk badge
-    st.markdown(
-        f'<p style="{risk_style}">Risk: {risk_emoji} {risk.replace("_", " ").title()}</p>',
-        unsafe_allow_html=True,
+    rec = result.get("recommended")
+    recommended: Optional[int] = None
+    if isinstance(rec, int) and not isinstance(rec, bool) and 0 <= rec < len(strategies):
+        recommended = rec
+
+    reasoning = result.get("reasoning")
+    return {
+        "strategies": strategies,
+        "recommended": recommended,
+        "reasoning": reasoning.strip() if isinstance(reasoning, str) else "",
+    }
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _items(value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [_text(v) for v in value if _text(v)]
+
+
+def strategy_name(strategy: dict[str, Any], index: int) -> str:
+    name = _text(strategy.get("strategy_name"))
+    return name.replace("_", " ").capitalize() if name else f"Strategy {index + 1}"
+
+
+# ---------------------------------------------------------------------------
+# Renderers
+# ---------------------------------------------------------------------------
+
+
+def _render_summary_table(strategies: list[dict[str, Any]], recommended: Optional[int]) -> None:
+    rows = ["| Strategy | Risk | Tone |", "|---|---|---|"]
+    for i, s in enumerate(strategies):
+        name = strategy_name(s, i)
+        if i == recommended:
+            name += " (recommended)"
+        risk = _text(s.get("risk_assessment")).replace("_", " ").capitalize() or UNKNOWN_LABEL
+        tone = _text(s.get("tone")) or UNKNOWN_LABEL
+        rows.append(f"| {escape(name)} | {escape(risk)} | {escape(tone)} |")
+    st.markdown("\n".join(rows))
+
+
+def _render_strategy_card(strategy: dict[str, Any], index: int, is_recommended: bool) -> None:
+    with st.container(border=True):
+        st.markdown(f"**{escape(strategy_name(strategy, index))}**")
+        badges = strategy_risk_pill(strategy.get("risk_assessment"))
+        if is_recommended:
+            badges += '&nbsp;&nbsp;<span style="display:inline-block;border:1px solid currentColor;' \
+                      'padding:1px 8px;border-radius:10px;font-size:0.78em;font-weight:600;' \
+                      'vertical-align:middle">Recommended</span>'
+        st.markdown(badges, unsafe_allow_html=True)
+
+        st.markdown("**Reply draft**")
+        draft = _text(strategy.get("reply_draft"))
+        if draft:
+            email_body(draft)
+        else:
+            st.caption("No draft text in the precomputed result.")
+
+        tone = _text(strategy.get("tone"))
+        if tone:
+            st.markdown(f"**Tone** · {escape(tone)}")
+        reaction = _text(strategy.get("predicted_reaction"))
+        if reaction:
+            st.markdown(f"**Predicted reaction** · {escape(reaction)}")
+
+        for key, heading in (("pros", "Pros"), ("cons", "Cons")):
+            items = _items(strategy.get(key))
+            if items:
+                st.markdown(f"**{heading}**")
+                for it in items:
+                    st.markdown(f"- {it}")
+
+
+def _render_recommendation(strategies: list[dict[str, Any]], recommended: Optional[int], reasoning: str) -> None:
+    with st.container(border=True):
+        if recommended is not None:
+            st.markdown(f"**Recommended · {escape(strategy_name(strategies[recommended], recommended))}**")
+        else:
+            st.markdown("**Recommendation**")
+        if reasoning:
+            st.write(reasoning)
+        elif recommended is None:
+            st.caption("The precomputed response names no valid recommendation.")
+
+
+# ---------------------------------------------------------------------------
+# Main section renderer
+# ---------------------------------------------------------------------------
+
+
+def _call_cached(request) -> str:
+    from llm.cache import cached_call_llm
+
+    return cached_call_llm(
+        request.system_prompt, request.user_prompt, temperature=request.temperature, model=request.model
     )
-
-    st.markdown("---")
-
-    # Reply draft
-    st.markdown("**📝 Reply Draft:**")
-    st.markdown(
-        f"> {strategy.get('reply_draft', '').replace(chr(10), '  ' + chr(10) + '> ')}"
-    )
-
-    st.markdown("")
-
-    # Tone
-    tone = strategy.get("tone", "")
-    if tone:
-        st.caption(f"**Tone:** {tone}")
-
-    # Predicted reaction
-    reaction = strategy.get("predicted_reaction", "")
-    if reaction:
-        st.markdown(f"*💭 Predicted reaction: {reaction}*")
-
-    st.markdown("")
-
-    # Pros
-    pros = strategy.get("pros", [])
-    if pros:
-        st.markdown("**Pros:**")
-        for p in pros:
-            st.markdown(f"✅ {p}")
-
-    # Cons
-    cons = strategy.get("cons", [])
-    if cons:
-        st.markdown("**Cons:**")
-        for c in cons:
-            st.markdown(f"⚠️ {c}")
-
-
-# ---------------------------------------------------------------------------
-# Main tab renderer
-# ---------------------------------------------------------------------------
 
 
 def render_simulator_tab(thread_data: dict) -> None:
-    """Render the Simulator tab with 3 alternative reply strategies.
-
-    Args:
-        thread_data: The full thread dictionary.
-    """
-    st.subheader("🎭 Reply Simulator")
+    """Render the Reply Strategies section."""
+    st.markdown("## Reply Strategies")
     st.caption(
-        "Generate 3 alternative reply strategies with risk assessment and "
-        "pragmatic analysis."
+        "Three alternative replies the last recipient could send — direct, "
+        "diplomatic, strategic concession — each with a risk assessment, a "
+        "predicted reaction and its trade-offs."
     )
 
-    def _generate() -> dict[str, Any]:
-        user_prompt = format_simulate_user_prompt(thread_data)
-        raw = cached_call_llm(SIMULATE_SYSTEM_PROMPT, user_prompt, temperature=0.3)
-        return json.loads(raw)  # raises JSONDecodeError on bad output — caller sees raw error
-
-    result = gated_call(
-        feature="simulator",
+    request = strategies_request(thread_data)
+    raw = load_or_generate(
+        request,
+        feature="strategies",
         thread_data=thread_data,
-        prompt_version=_PROMPT_VERSION,
-        model="deepseek-chat",
         button_label="Generate reply strategies",
-        placeholder=(
-            "Click **Generate reply strategies** to produce 3 alternative "
-            "replies with risk assessment and pragmatic analysis."
-        ),
-        generate_fn=_generate,
+        generate_fn=lambda: _call_cached(request),
     )
-    if result is None:
+    if raw is None:
+        st.info(NOT_PRECOMPUTED)
         return
 
-    strategies = result.get("strategies", [])
-    if not strategies or len(strategies) < 3:
-        st.warning("Expected 3 strategies but got fewer. Showing available results.")
+    parsed = parse_strategies(raw)
+    if parsed is None:
+        st.warning("The precomputed strategies response is not valid JSON.")
+        with st.expander("Raw response"):
+            st.code(raw, language="json")
+        return
 
-    recommended = result.get("recommended", 0)
-    reasoning = result.get("reasoning", "")
+    strategies: list[dict[str, Any]] = parsed["strategies"]
+    recommended: Optional[int] = parsed["recommended"]
+    if not strategies:
+        st.warning("The precomputed strategies response contains no strategies.")
+        return
+    if len(strategies) < 3:
+        st.caption(f"The precomputed response contains {len(strategies)} strateg{'y' if len(strategies) == 1 else 'ies'} instead of 3.")
 
-    # Render 3 columns
+    st.markdown("### At a glance")
+    _render_summary_table(strategies, recommended)
+
+    st.markdown("### Side by side")
     cols = st.columns(len(strategies))
     for i, (col, strategy) in enumerate(zip(cols, strategies)):
         with col:
-            with st.container():
-                _render_strategy_card(strategy, i, is_recommended=(i == recommended))
+            _render_strategy_card(strategy, i, is_recommended=(i == recommended))
 
-    # Recommendation section
-    st.markdown("---")
-    if strategies and 0 <= recommended < len(strategies):
-        rec_name = strategies[recommended].get("strategy_name", f"Strategy {recommended + 1}")
-        rec_icon = _STRATEGY_ICONS.get(rec_name, "⭐")
-        st.success(
-            f"**{rec_icon} Recommended: {rec_name.replace('_', ' ').title()}**\n\n"
-            f"{reasoning}"
-        )
-    else:
-        st.info(f"**Recommendation:** {reasoning}")
+    st.divider()
+    _render_recommendation(strategies, recommended, parsed["reasoning"])

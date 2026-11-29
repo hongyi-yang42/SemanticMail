@@ -10,19 +10,19 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 
 import pytest
 
 from llm.cache import (
-    LiveCallBlockedError,
-    RateLimitError,
-    RUNTIME_LOCAL_DEV,
     RUNTIME_CLI_WARMER,
+    RUNTIME_LOCAL_DEV,
     RUNTIME_PUBLIC_DEMO,
-    cached_call_llm,
+    LiveCallBlockedError,
+    _cache_key,
+    _cache_path,
     cached_call_baseline_llm,
-    _RATE_LIMIT_PER_SESSION,
+    cached_call_llm,
+    peek_cached,
 )
 
 SYS = "sys"
@@ -97,6 +97,58 @@ def test_baseline_blocked_in_public_demo(tmp_cache_dir, mock_network, monkeypatc
 
 
 # ---------------------------------------------------------------------------
+# Unit-level: read-only lookup and malformed cache files
+# ---------------------------------------------------------------------------
+
+
+def test_peek_cached_is_read_only(tmp_cache_dir, mock_network, monkeypatch):
+    """peek_cached returns a hit and returns None on a miss — never raising,
+    never writing, never touching the network, in every runtime mode."""
+    from tests.conftest import seed_cache
+    seed_cache(tmp_cache_dir, SYS, USR, 0.3, "deepseek-chat", '{"cached": true}')
+    for mode in (RUNTIME_PUBLIC_DEMO, RUNTIME_LOCAL_DEV, RUNTIME_CLI_WARMER, ""):
+        monkeypatch.setenv("SEMANTICMAIL_RUNTIME", mode)
+        assert peek_cached(SYS, USR) == '{"cached": true}'
+        assert peek_cached(SYS, "other", 0.3, "deepseek-chat") is None
+    assert mock_network["deepseek"] == 0
+    assert sorted(p.name for p in tmp_cache_dir.iterdir()) == [
+        f"{_cache_key(SYS, USR, 0.3, 'deepseek-chat')}.json"
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{not json",
+        json.dumps({"no_response_key": 1}),
+        json.dumps({"response": ""}),
+        json.dumps({"response": "   "}),
+        json.dumps({"response": 42}),
+        "[1, 2, 3]",
+    ],
+)
+def test_malformed_cache_file_is_a_miss(tmp_cache_dir, mock_network, monkeypatch, payload):
+    """A cache file that is unreadable as a response never surfaces as a
+    result: peek_cached returns None and cached_call_llm treats it as a miss
+    (blocked in public_demo, regenerated in local_dev)."""
+    path = _cache_path(_cache_key(SYS, USR, 0.3, "deepseek-chat"))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(payload)
+
+    assert peek_cached(SYS, USR) is None
+
+    monkeypatch.setenv("SEMANTICMAIL_RUNTIME", RUNTIME_PUBLIC_DEMO)
+    with pytest.raises(LiveCallBlockedError):
+        cached_call_llm(SYS, USR)
+    assert mock_network["deepseek"] == 0
+
+    monkeypatch.setenv("SEMANTICMAIL_RUNTIME", RUNTIME_LOCAL_DEV)
+    assert cached_call_llm(SYS, USR) == '{"fake": "deepseek_response"}'
+    assert mock_network["deepseek"] == 1
+    assert peek_cached(SYS, USR) == '{"fake": "deepseek_response"}'  # file was repaired
+
+
+# ---------------------------------------------------------------------------
 # Unit-level: rate limit (per-session runaway)
 # ---------------------------------------------------------------------------
 
@@ -120,7 +172,7 @@ def test_rate_limit_blocks_after_cap(tmp_cache_dir, mock_network, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# App-level: dispatcher + button-gate (via AppTest)
+# App-level: Scenario Explorer dispatcher (via AppTest)
 # ---------------------------------------------------------------------------
 
 
@@ -132,47 +184,95 @@ def _make_app_test(monkeypatch, runtime: str):
     return AppTest.from_file(app_path, default_timeout=30)
 
 
-def test_app_default_load_dispatches_only_overview(tmp_cache_dir, mock_network, monkeypatch):
-    """Default app load (Demo Mode, default thread, default section=Overview)
-    must fire zero LLM calls in public_demo. The page heading for Thread A
-    renders; cache-miss tabs surface the friendly 'not available' info card
-    instead of raising."""
+def _all_text(at) -> str:
+    """Everything visible, for absence checks."""
+    parts = []
+    for attr in ("markdown", "caption", "info", "warning", "error", "success", "text", "header", "subheader", "metric"):
+        for el in getattr(at, attr, []):
+            parts.append(str(getattr(el, "value", "") or ""))
+    for attr in ("expander", "button", "selectbox"):
+        for el in getattr(at, attr, []):
+            parts.append(str(getattr(el, "label", "") or ""))
+    return "\n".join(parts)
+
+
+def test_app_default_load_is_pic_from_real_cache(monkeypatch, mock_network):
+    """Default load (Scenario Explorer, first scenario, default section = PIC
+    Analysis) renders the cached PIC result and fires zero LLM calls in
+    public_demo. Uses the real cache directory on purpose: this is the
+    deployed demo's landing page."""
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
 
-    # Section radio defaults to overview
-    section_radio = at.radio[0]
-    assert section_radio.value == "overview"
+    # Section radio (main area) defaults to pic; sidebar mode radio defaults to explorer
+    assert at.radio[0].value == "pic"
+    assert at.radio[1].value == "Scenario Explorer"
 
-    # Thread A heading is rendered via st.header
-    assert any("Thread A" in (h.value or "") for h in at.header)
+    text = _all_text(at)
+    assert "PIC Analysis" in text
+    assert "Analysis · Email 1" in text and "Analysis · Email 4" in text
+    assert "Scenario notes" in text
+    assert "not precomputed" not in text.lower()
 
-    # The blocked-info card rendered (cache miss in public_demo)
-    assert any("public demo" in (i.value or "") for i in at.info)
+    # No generate control anywhere on the landing page
+    assert not any("Generate" in (b.label or "") for b in at.button)
 
-    # Zero network calls
     assert mock_network["deepseek"] == 0
     assert mock_network["openrouter"] == 0
 
 
-def test_simulator_zero_calls_before_generate(tmp_cache_dir, mock_network, monkeypatch):
-    """Switching to the Simulator section must NOT fire any LLM call until
-    the Generate button is clicked."""
+def test_public_demo_sections_render_from_cache_without_generate(monkeypatch, mock_network):
+    """Switching to Reply Strategies and Reply Comparison in public_demo
+    renders the cached result directly — no Generate button, zero calls."""
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
-    # radio[0] = section, radio[1] = sidebar mode
-    at.radio[0].set_value("simulator").run()
 
-    button_labels = [b.label for b in at.button]
-    assert any("Generate reply strategies" in (l or "") for l in button_labels)
-    assert mock_network["deepseek"] == 0
+    at.radio[0].set_value("strategies").run()
+    assert not any("Generate" in (b.label or "") for b in at.button)
+    assert "At a glance" in _all_text(at)
+    assert "Direct" in _all_text(at) and "Diplomatic" in _all_text(at)
 
+    at.radio[0].set_value("compare").run()
+    assert not any("Generate" in (b.label or "") for b in at.button)
+    text = _all_text(at)
+    assert "Literal-only draft" in text and "Pragmatics-aware draft" in text
+    assert "Generation conditions" in text
+    assert "Additional baseline" in text  # Thread A has the GPT-OSS reply cached
 
-def test_baseline_zero_calls_before_generate(tmp_cache_dir, mock_network, monkeypatch):
-    """Switching to Baseline Comparison must NOT fire any LLM call until
-    the Generate button is clicked."""
-    at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
-    at.radio[0].set_value("baseline").run()
-
-    button_labels = [b.label for b in at.button]
-    assert any("Generate comparison" in (l or "") for l in button_labels)
     assert mock_network["deepseek"] == 0
     assert mock_network["openrouter"] == 0
+
+
+def test_local_dev_offers_generate_only_on_cache_miss(tmp_cache_dir, mock_network, monkeypatch):
+    """With an empty cache, local_dev shows a generate control for the
+    sections that need one, and nothing fires until it is clicked."""
+    at = _make_app_test(monkeypatch, RUNTIME_LOCAL_DEV).run()
+    at.radio[0].set_value("strategies").run()
+    labels = [b.label or "" for b in at.button]
+    assert any("Generate reply strategies" in lab for lab in labels), labels
+    assert mock_network["deepseek"] == 0
+
+    at.radio[0].set_value("compare").run()
+    labels = [b.label or "" for b in at.button]
+    assert any("Generate comparison" in lab for lab in labels), labels
+    assert mock_network["deepseek"] == 0
+    assert mock_network["openrouter"] == 0
+
+
+def test_public_demo_cache_miss_states_not_precomputed(tmp_cache_dir, mock_network, monkeypatch):
+    """With an empty cache, public_demo states the result is not precomputed
+    and never shows a generate control."""
+    at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
+    for section in ("pic", "compare", "strategies", "overview", "ablation"):
+        at.radio[0].set_value(section).run()
+        assert not any("Generate" in (b.label or "") for b in at.button), section
+        assert "precomputed" in _all_text(at).lower(), section
+    assert mock_network["deepseek"] == 0
+    assert mock_network["openrouter"] == 0
+
+
+def test_paste_mode_hidden_in_public_demo(monkeypatch, mock_network):
+    """Paste-your-own is a local_dev-only option."""
+    at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
+    options = list(at.selectbox[0].options)
+    assert not any("Paste" in o for o in options)
+    assert len(options) == 15
+    assert all(o.startswith("Thread ") for o in options)  # English labels

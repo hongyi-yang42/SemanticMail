@@ -2,17 +2,18 @@
 
 Layout: header + 2-column (inbox list | email detail + agent panels).
 Phase 2 adds: receive-next-email + memory recall graph.
-Phase 3 adds: draft review + critique + rewrite.
+Phase 3 adds: draft review + critique + rewrite (local development only —
+both need live model calls, so the public demo hides those controls).
 """
 
+import html
 import json
 import os
 import sys
 
 import streamlit as st
-import pandas as pd
 
-from llm.cache import LiveCallBlockedError
+from llm.cache import RUNTIME_LOCAL_DEV, LiveCallBlockedError, _runtime
 
 _AGENT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _AGENT_DIR not in sys.path:
@@ -24,6 +25,12 @@ RISK_COLORS = {
     "safe": "#28a745", "caution": "#d39e00",
     "warning": "#fd7e14", "critical": "#dc3545",
 }
+
+UNKNOWN_RISK = "not analyzed"
+
+
+def _esc(value):
+    return html.escape(str(value if value is not None else ""), quote=True)
 
 
 def _load_json(fname):
@@ -49,7 +56,7 @@ def _risk_pill_html(risk_level, small=False):
     color = RISK_COLORS.get(risk_level, "#999")
     size = "0.7em" if small else "0.8em"
     pad = "1px 6px" if small else "2px 8px"
-    label = risk_level.upper() if risk_level else "?"
+    label = _esc(risk_level.upper() if risk_level else UNKNOWN_RISK)
     return (
         f'<span style="background:{color};color:#fff;padding:{pad};'
         f'border-radius:3px;font-size:{size};font-weight:bold;vertical-align:middle">'
@@ -62,16 +69,22 @@ def _init_state(emails):
         st.session_state.inbox_cursor = max(0, len(emails) - 20)
     if "selected_idx" not in st.session_state:
         st.session_state.selected_idx = len(emails) - 1
+    # Keep the selection inside the list if the dataset changed underneath us.
+    if not 0 <= st.session_state.selected_idx < len(emails):
+        st.session_state.selected_idx = len(emails) - 1
     if "user_draft" not in st.session_state:
         st.session_state.user_draft = ""
     if "critique" not in st.session_state:
         st.session_state.critique = None
     if "_prev_selected" not in st.session_state:
         st.session_state._prev_selected = st.session_state.selected_idx
-    # Reset draft + critique when switching emails
+    # Reset draft + critique when switching emails. The text_area keeps its
+    # own state under key "draft_input"; that must be cleared too, or the
+    # previous email's draft follows the selection.
     if st.session_state.selected_idx != st.session_state._prev_selected:
         st.session_state.user_draft = ""
         st.session_state.critique = None
+        st.session_state.pop("draft_input", None)
         st.session_state._prev_selected = st.session_state.selected_idx
 
 
@@ -83,7 +96,8 @@ _RISK_DOT = {"safe": "🟢", "caution": "🟡", "warning": "🟠", "critical": "
 
 
 def _render_inbox_list(emails, triage_map, selected_idx):
-    """Render compact inbox rows styled like Gmail/Apple Mail."""
+    """Render compact inbox rows styled like Gmail/Apple Mail. Each row is a
+    plain-text button, so nothing here needs HTML escaping."""
     st.markdown(
         '<div style="max-height:70vh;overflow-y:auto;padding-right:2px">',
         unsafe_allow_html=True,
@@ -91,16 +105,17 @@ def _render_inbox_list(emails, triage_map, selected_idx):
     for i in range(st.session_state.inbox_cursor, len(emails)):
         e = emails[i]
         t = triage_map.get(i, {})
-        risk = t.get("risk_level", "safe")
+        risk = t.get("risk_level")
         dot = _RISK_DOT.get(risk, "⚪")
 
-        sender = e.get("from", "?").split("<")[0].strip()[:22]
-        subject = (e.get("subject", "(no subject)") or "(no subject)")[:38]
+        sender = (e.get("from") or "?").split("<")[0].strip()[:22]
+        subject = (e.get("subject") or "(no subject)")[:38]
         date = e.get("date_iso", "")[:10]
         if not date:
             date = (e.get("date", "") or "")[:10]
 
-        label = f"{dot}  {sender}    {subject}  ·  {date}"
+        marker = "▶ " if i == selected_idx else "   "
+        label = f"{marker}{dot}  {sender}    {subject}  ·  {date}"
         if st.button(label, key=f"email_{i}", use_container_width=True):
             st.session_state.selected_idx = i
             st.rerun()
@@ -119,10 +134,11 @@ def _render_email_reader(email_dict, triage):
     if "<" in sender_full:
         sender_email = sender_full.split("<")[1].rstrip(">").strip()
 
-    subject = email_dict.get("subject", "(no subject)")
+    subject = email_dict.get("subject") or "(no subject)"
     date = email_dict.get("date", "")
     to = email_dict.get("to", "Jeff Dasovich")
-    risk = triage.get("risk_level", "safe")
+    # No triage entry means the risk was never assessed — not "safe".
+    risk = triage.get("risk_level") if triage else None
 
     st.markdown(
         f'<div style="'
@@ -131,30 +147,29 @@ def _render_email_reader(email_dict, triage):
         # Subject header
         f'<div style="padding:16px 20px 8px 20px">'
         f'<div style="font-size:18px;font-weight:600;color:var(--text-color);line-height:1.3">'
-        f'{subject}</div>'
+        f'{_esc(subject)}</div>'
         f'</div>'
         # Sender / date row
         f'<div style="padding:4px 20px 12px 20px;display:flex;'
         f'justify-content:space-between;align-items:baseline">'
         f'<div>'
-        f'<span style="font-size:13px;font-weight:600;color:var(--text-color)">{sender_name}</span>'
+        f'<span style="font-size:13px;font-weight:600;color:var(--text-color)">{_esc(sender_name)}</span>'
         f' <span style="font-size:12px;color:var(--text-color);opacity:0.65;font-family:monospace">'
-        f'&lt;{sender_email}&gt;</span>'
+        f'&lt;{_esc(sender_email)}&gt;</span>'
         f'</div>'
         f'<div style="display:flex;align-items:center;gap:8px">'
-        f'<span style="font-size:12px;color:var(--text-color);opacity:0.65">{date}</span>'
+        f'<span style="font-size:12px;color:var(--text-color);opacity:0.65">{_esc(date)}</span>'
         f' {_risk_pill_html(risk, small=True)}'
         f'</div>'
         f'</div>'
         # To line
         f'<div style="padding:0 20px 12px 20px;font-size:12px;color:var(--text-color);opacity:0.65">'
-        f'To: {to}'
+        f'To: {_esc(to)}'
         f'</div>'
         f'<div style="border-top:1px solid rgba(128,128,128,0.2)"></div>'
         # Body
-        f'<div style="padding:16px 20px;max-width:720px;line-height:1.7;'
-        f'font-size:14px;color:var(--text-color);white-space:pre-wrap;word-wrap:break-word">'
-        f'{email_dict.get("body", "")}'
+        f'<div class="sm-email-body" style="padding:16px 20px;max-width:720px;font-size:14px;color:var(--text-color)">'
+        f'{_esc(email_dict.get("body", ""))}'
         f'</div>'
         f'</div>',
         unsafe_allow_html=True,
@@ -168,15 +183,14 @@ def _render_email_reader(email_dict, triage):
 def _render_triage(cache_entry):
     triage = cache_entry.get("triage", {}) if cache_entry else {}
     if not triage or triage.get("intent") == "not analyzed (offline)":
-        st.info("Triage not available for this email.")
+        st.caption("Triage not available for this email.")
         return
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Intent", triage.get("intent", "—"))
-    c2.metric("Urgency", triage.get("urgency", "—"))
-    risk = triage.get("risk_level", "safe")
-    c3.metric("Risk", risk)
-    c4.metric("Tone", triage.get("tone_label", "—"))
+    c1.metric("Intent", triage.get("intent") or "—")
+    c2.metric("Urgency", triage.get("urgency") or "—")
+    c3.metric("Risk", triage.get("risk_level") or UNKNOWN_RISK)
+    c4.metric("Tone", triage.get("tone_label") or "—")
 
     signals = _ensure_list(triage.get("key_signals"))
     if signals:
@@ -190,14 +204,16 @@ def _render_triage(cache_entry):
 def _render_pic_analysis(cache_entry):
     pic = cache_entry.get("pic") if cache_entry else None
     if not pic:
-        st.info("PIC analysis not cached for this email.")
+        st.caption("PIC analysis not precomputed for this email.")
         return
 
-    per_email = pic.get("per_email_analysis", [])
+    per_email = pic.get("per_email_analysis") or []
     for j, analysis in enumerate(per_email):
+        if not isinstance(analysis, dict):
+            continue
         sender = analysis.get("from", f"Email {j+1}")
-        risk = analysis.get("risk_level", "safe")
-        st.markdown(f"#### {sender} {_risk_pill_html(risk)}", unsafe_allow_html=True)
+        risk = analysis.get("risk_level")
+        st.markdown(f"#### {_esc(sender)} {_risk_pill_html(risk)}", unsafe_allow_html=True)
 
         st.markdown(f"**Literal:** {analysis.get('literal_content', '—')}")
 
@@ -247,24 +263,24 @@ def _render_pic_analysis(cache_entry):
 def _render_memory_recall(cache_entry, emails):
     recalled = cache_entry.get("recalled", []) if cache_entry else []
     if not recalled:
-        st.info("No recalled emails for this message.")
+        st.caption("No recalled emails for this message.")
         return
 
     # Similarity graph as HTML
-    current_subject = emails[st.session_state.selected_idx].get("subject", "Current")[:30]
+    current_subject = (emails[st.session_state.selected_idx].get("subject") or "Current")[:30]
     nodes_html = (
         f'<div style="text-align:center;margin-bottom:12px">'
         f'<span style="background:#2196F3;color:#fff;padding:4px 12px;'
-        f'border-radius:12px;font-size:0.85em">Current: {current_subject}</span>'
+        f'border-radius:12px;font-size:0.85em">Current: {_esc(current_subject)}</span>'
     )
     for j, r in enumerate(recalled):
         score = r.get("score", 0)
         pct = f"{score:.0%}"
-        short_from = r.get("from", "?")[:15]
+        short_from = str(r.get("from", "?"))[:15]
         nodes_html += (
             f' <span style="color:var(--text-color,#666)">→</span> '
             f'<span style="background:rgba(128,128,128,0.15);padding:4px 12px;'
-            f'border-radius:12px;font-size:0.85em">{short_from} ({pct})</span>'
+            f'border-radius:12px;font-size:0.85em">{_esc(short_from)} ({_esc(pct)})</span>'
         )
     nodes_html += "</div>"
     st.markdown(nodes_html, unsafe_allow_html=True)
@@ -276,14 +292,14 @@ def _render_memory_recall(cache_entry, emails):
         st.markdown(
             f'<div style="border:1px solid rgba(128,128,128,0.2);border-radius:6px;padding:8px;'
             f'margin-bottom:6px;background:var(--secondary-background-color)">'
-            f'<b>{r.get("from","?")}</b> ({r.get("date_iso","?")[:10]}) '
-            f'— similarity: <code>{pct}</code><br>'
-            f'<span style="color:var(--text-color,#666);font-size:0.9em">{r.get("snippet","")}</span>'
+            f'<b>{_esc(r.get("from","?"))}</b> ({_esc(str(r.get("date_iso","?"))[:10])}) '
+            f'— similarity: <code>{_esc(pct)}</code><br>'
+            f'<span style="color:var(--text-color,#666);font-size:0.9em">{_esc(r.get("snippet",""))}</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
         idx = r.get("idx", -1)
-        if idx >= 0 and idx < len(emails):
+        if isinstance(idx, int) and 0 <= idx < len(emails):
             if st.button(f"Jump to email #{idx}", key=f"jump_{idx}"):
                 st.session_state.selected_idx = idx
                 st.rerun()
@@ -300,7 +316,11 @@ def _render_drafts(cache_entry):
     scaffolded = cache_entry.get("scaffolded_draft") if cache_entry else None
 
     if not cold and not scaffolded:
-        st.info("No draft cached for this email — safe email, no reply needed.")
+        triage = cache_entry.get("triage", {}) if cache_entry else {}
+        if triage.get("risk_level") == "safe":
+            st.caption("No draft precomputed — this email was triaged safe, so no reply was drafted.")
+        else:
+            st.caption("No draft precomputed for this email.")
         return
 
     c1, c2 = st.columns(2)
@@ -310,7 +330,7 @@ def _render_drafts(cache_entry):
             st.text(cold.get("draft_text", "—"))
             st.caption(cold.get("rationale", ""))
         else:
-            st.info("Not cached")
+            st.caption("Not precomputed")
 
     with c2:
         st.markdown("**Scaffolded Draft** (PIC + memory context)")
@@ -318,17 +338,24 @@ def _render_drafts(cache_entry):
             st.text(scaffolded.get("draft_text", "—"))
             st.caption(scaffolded.get("rationale", ""))
         else:
-            st.info("Not cached")
+            st.caption("Not precomputed")
 
 
 def _render_draft_critique(cache_entry, emails):
+    if _runtime() != RUNTIME_LOCAL_DEV:
+        st.caption(
+            "Critique and rewrite need live model calls and are available only in "
+            "local development (SEMANTICMAIL_RUNTIME=local_dev)."
+        )
+        return
+
     pic = cache_entry.get("pic") if cache_entry else None
     selected = st.session_state.selected_idx
     email_dict = emails[selected]
     triage = cache_entry.get("triage", {}) if cache_entry else {}
 
     if not pic:
-        st.info("PIC analysis required for critique. Not cached for this email.")
+        st.caption("PIC analysis is required for critique and is not precomputed for this email.")
         return
 
     # User draft textarea
@@ -343,17 +370,14 @@ def _render_draft_critique(cache_entry, emails):
 
     c1, c2 = st.columns(2)
     with c1:
-        if st.button("Ask Agent to Review My Draft", type="primary", use_container_width=True):
+        if st.button("Ask Agent to Review My Draft", use_container_width=True):
             if not draft.strip():
                 st.warning("Please write a draft first.")
             else:
                 try:
                     critique = _run_draft_review(email_dict, triage, pic, cache_entry, draft, live=True)
-                except LiveCallBlockedError:
-                    st.error(
-                        "Live draft critique isn't available in the public demo. "
-                        "Run the app locally with SEMANTICMAIL_RUNTIME=local_dev to enable."
-                    )
+                except LiveCallBlockedError as exc:
+                    st.error(str(exc))
                 else:
                     st.session_state.critique = critique
                     st.session_state.user_draft = draft
@@ -365,11 +389,8 @@ def _render_draft_critique(cache_entry, emails):
             else:
                 try:
                     rewritten = _run_rewrite(email_dict, triage, pic, cache_entry, draft, live=True)
-                except LiveCallBlockedError:
-                    st.error(
-                        "Live rewrite isn't available in the public demo. "
-                        "Run the app locally with SEMANTICMAIL_RUNTIME=local_dev to enable."
-                    )
+                except LiveCallBlockedError as exc:
+                    st.error(str(exc))
                 else:
                     if rewritten:
                         st.session_state.user_draft = rewritten
@@ -503,37 +524,43 @@ def _run_rewrite(email_dict, triage, pic, cache_entry, user_draft, live):
 # Intro panel
 # ---------------------------------------------------------------------------
 
-def _render_intro():
-    with st.expander("📘 What is the Inbox Simulator?  (click to collapse)", expanded=True):
-        st.markdown("""
+def _render_intro(live_allowed: bool):
+    critique_step = (
+        "4. In the **Critique** tab, write a one-line reply and ask the agent to review it, then try the rewrite. Compare what the agent adds."
+        if live_allowed
+        else "4. The **Critique** tab is a local-development feature: it needs live model calls and is switched off in the precomputed demo."
+    )
+    with st.expander("What is the Inbox Simulator?", expanded=True):
+        st.markdown(f"""
 **The setup.** You are stepping into the inbox of **Jeff Dasovich**, Director of Government Affairs at Enron, during 2001 — the California energy crisis and the months leading up to Enron's collapse. His mailbox is part of the public Enron corpus. We replay **400 messages** in chronological order, the way they actually arrived on his desk.
 
-**What the agent does for every email — five passes you can inspect in the tabs below:**
+**What the agent did for every email — passes you can inspect in the tabs below:**
 
-1. **📋 Triage** — Quick classification: *intent* (request / notification / follow-up / information sharing), *urgency*, *risk level*, and *tone*. This is the fast lane — a label tells you in 2 seconds whether you need to deal with this now.
+1. **Triage** — Quick classification: *intent* (request / notification / follow-up / information sharing), *urgency*, *risk level*, and *tone*.
 
-2. **🔍 4-Layer PIC** — A deep pragmatic read. **PIC** = Pragmatic / Indirect / Contextual. The agent reads the email through four linguistic lenses: literal content, *Gricean* maxim violations (quantity / quality / relevance / manner), *Brown & Levinson* face threats (positive face = belonging; negative face = autonomy), and *Spencer-Oatey* power dynamics. Output: a structured judgment of what is really being said beyond the surface words.
+2. **4-Layer PIC** — A pragmatic read. **PIC** = Pragmatic Inference Chain. The agent reads the email through four lenses: literal content, *Gricean* maxim violations (quantity / quality / relevance / manner), *Brown & Levinson* face threats (positive face = belonging; negative face = autonomy), and *Spencer-Oatey* power dynamics.
 
-3. **🧠 Memory Recall** — The agent searches Jeff's past correspondence (sent + received, indexed with MiniLM sentence embeddings) for the most semantically similar past emails. The top-3 hits become the *context* injected into the drafting prompt.
+3. **Memory Recall** — The agent searched Jeff's past correspondence (sent + received, indexed with MiniLM sentence embeddings) for the most semantically similar past emails. The top-3 hits became the *context* injected into the drafting prompt.
 
-4. **✏️ Drafts (A/B)** — Two replies side-by-side: a **cold draft** (no PIC, no memory — what a generic LLM would write) and a **scaffolded draft** (PIC + memory + tone guidance injected into the prompt). You decide which is better.
+4. **Drafts (A/B)** — Two replies side-by-side: a **cold draft** (no PIC, no memory) and a **scaffolded draft** (PIC + memory + tone guidance injected into the prompt). You decide which is better.
 
-5. **🤖 Critique** — Write your own reply. Click *Ask Agent to Review My Draft* and the agent checks: did you cover the open asks? does your tone match the situation? did you handle the face threats appropriately? Click *Rewrite to Meet PIC Requirements* to see the agent's revision of your draft.
+5. **Critique** (local development only) — Write your own reply and have the agent check it against the open asks, tone and face threats.
 
-**The risk colors** (left of each email in the inbox):
+**Risk labels** (left of each email in the inbox):
 - 🟢 **safe** — routine, no special handling needed
 - 🟡 **caution** — slightly tricky, watch the tone
 - 🟠 **warning** — face threats present, draft carefully
 - 🔴 **critical** — high stakes (legal, regulatory, layoffs)
+- ⚪ — not analysed
 
-**How to explore the demo:**
+**How to explore:**
 
-1. Click an email in the left pane. We recommend starting with a 🟠 *warning* or 🔴 *critical* one — that's where the agent's analysis matters most.
-2. Read the body, then walk through the analysis tabs left → right: **Triage → PIC → Memory → Drafts → Critique**.
-3. Click **📥 Receive Next Email** (top of the reader pane) to advance one message forward in time. The new arrival appears at the top of the inbox with a blue indicator.
-4. In the **Critique** tab, try writing a one-line reply and asking the agent to review it. Then try the rewrite. Compare what the agent adds.
+1. Click an email in the left pane. A 🟠 *warning* or 🔴 *critical* one is where the analysis matters most.
+2. Read the body, then walk through the tabs left → right: **Triage → PIC → Memory → Drafts**.
+3. Click **Receive Next Email** (top of the reader pane) to advance one message forward in time.
+{critique_step}
 
-**What you're really watching.** The interesting question this demo asks is: *does pragmatic analysis + episodic memory actually change the quality of an LLM's reply?* Compare the cold draft and the scaffolded draft on the same email. If PIC + memory aren't helping, the two will look identical. If they are, you'll see the scaffolded draft handling face threats, referring to past context, and matching tone more naturally.
+**What you're looking at.** The question this demo asks is: *does pragmatic analysis + episodic memory change an LLM's reply?* Compare the cold draft and the scaffolded draft on the same email and judge for yourself.
 """)
 
 
@@ -544,8 +571,8 @@ def _render_intro():
 def _render_receive_next(emails):
     remaining = len(emails) - st.session_state.inbox_cursor
     if st.button(
-        f"📥 Receive Next Email ({remaining} shown)",
-        use_container_width=True, type="primary",
+        f"Receive Next Email ({remaining} shown)",
+        use_container_width=True,
     ):
         if st.session_state.inbox_cursor > 0:
             st.session_state.inbox_cursor -= 1
@@ -559,6 +586,8 @@ def _render_receive_next(emails):
 # ---------------------------------------------------------------------------
 
 def render_inbox_simulator():
+    live_allowed = _runtime() == RUNTIME_LOCAL_DEV
+
     emails = _load_json("emails.json")
     triage_results = _load_json("triage_results.json")
     sim_cache = _load_json("simulator_cache.json") or {}
@@ -579,8 +608,8 @@ def render_inbox_simulator():
 
     # Header bar
     st.markdown(
-        '<div style="background:linear-gradient(90deg,#1a1a2e,#16213e);'
-        f'color:#fff;padding:12px 20px;border-radius:8px;margin-bottom:12px">'
+        '<div style="background:var(--secondary-background-color);'
+        'color:var(--text-color);padding:12px 20px;border-radius:8px;margin-bottom:12px">'
         f'<b>Enron Dataset</b> &middot; dasovich-j inbox &middot; '
         f'<b>{len(emails)}</b> emails through 2001-12-14 &middot; '
         f'viewing as <b>Jeff Dasovich</b></div>',
@@ -588,7 +617,7 @@ def render_inbox_simulator():
     )
 
     # Intro panel (full width, above the split-pane)
-    _render_intro()
+    _render_intro(live_allowed)
 
     selected = st.session_state.selected_idx
     email_dict = emails[selected]
@@ -618,7 +647,7 @@ def render_inbox_simulator():
         )
 
         tab_triage, tab_pic, tab_memory, tab_drafts, tab_critique = st.tabs(
-            ["📋 Triage", "🔍 4-Layer PIC", "🧠 Memory Recall", "✏️ Drafts", "🤖 Critique"]
+            ["Triage", "4-Layer PIC", "Memory Recall", "Drafts", "Critique"]
         )
 
         with tab_triage:
