@@ -77,19 +77,24 @@ which drops a stale widget copy so a key unmounted with the other layout can
 never override the canonical value. A refresh restores the layout from the
 URL; a new tab is a new session and starts on case A.
 
-Reader pages: Casebook (`reader_casebook.py` — the selected email with every
-span the stored analysis or the author's signal list quotes *and* that occurs
-verbatim in that email marked in the text, the paired earlier wording, the
-reply gap computed from the dates, then the stored analysis of that email
-under "Model interpretation"; author notes collapsed apart), Replies
-(`reader_replies.py` — the two drafts from one request at the same level;
-generation conditions read through `resolve_draft`; the GPT-OSS baseline only
-when cached), Thread detail (overview modules + reply strategies, reusing the
+Reader pages: Casebook (`reader_casebook.py` — the thread subject is the page
+title, the case label an eyebrow; the selected email with every span the stored
+analysis or the author's signal list quotes *and* that occurs verbatim in that
+email marked in the text (author-listed pairs get the full mark, model-only
+quotes a dotted underline), the paired earlier wording, the reply gap computed
+from the dates, the primary "Compare replies →" button, then the stored
+analysis of that email under "Model interpretation"; author notes collapsed
+apart), Replies (`reader_replies.py` — one line on how the drafts were
+generated with the full conditions behind "Generation details"; the two drafts
+from one request at the same level, tier read through `resolve_draft`; the
+GPT-OSS baseline only when cached; "Both drafts / One at a time" layout
+toggle), Thread detail (overview modules + reply strategies, reusing the
 Classic renderers), Data & methods (ablation for the case + the Real Data
-Dashboard), Enron inbox (`reader_inbox.py` — searchable table whose "Email"
-column carries the original index; `st.dataframe` reports selected rows as
-indices into the dataframe it was given, so sorting in the grid cannot detach
-the detail from the row).
+Dashboard), Enron inbox (`reader_inbox.py` — search by subject, risk filter,
+sort control, and one native row button per email whose label and key carry
+the original index; the open email *is* the selected row, so nothing can
+detach the detail from the row; the unfiltered list is capped at
+`MAX_ROWS`).
 
 Classic (`classic.py`) keeps the pre-Reader interface: Scenario Explorer
 sections in sidebar order — PIC Analysis (default; `subtext_tab.py`, each
@@ -177,7 +182,8 @@ email analysis.
   → Classic Reply Comparison → Reader; A opens on the professor's email),
   verbatim/data-driven highlights and the computed reply gap, generation
   conditions per cached tier and the optional baseline, Enron row → original
-  index under every sort and filter, the three integrity states, the shared
+  index under every sort (the marker follows the email through a re-sort), the
+  three integrity states, the shared
   triage fallback (#365), the replay-window handling, and the local_dev paste
   flow. AppTest elements must be re-fetched after every `.run()`; `find(at,
   kind, key=...)` in `conftest.py` does that by widget key.

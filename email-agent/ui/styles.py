@@ -53,6 +53,12 @@ def inject_styles() -> None:
             color: inherit;
             padding: 0 0.1em;
         }
+        .sm-hl-soft {
+            background: transparent;
+            border-bottom: 1px dotted rgba(255, 213, 79, 0.85);
+            color: inherit;
+            padding: 0 0.05em;
+        }
         .sm-reading-note {
             font-size: 0.86em;
             line-height: 1.5;

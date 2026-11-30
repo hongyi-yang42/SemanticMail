@@ -25,15 +25,19 @@ from ui.inbox_simulator import (
     mailbox_summary,
     resolve_triage,
 )
+from ui.reader import _participants, case_title
 from ui.reader_casebook import (
     author_highlights,
+    body_html,
     highlights_for,
     locate,
     parse_date,
     quoted_spans,
     reply_gap_days,
+    same_subject,
 )
 from ui.reader_inbox import (
+    MAX_ROWS,
     RISK_ANY,
     SORT_NEWEST,
     SORT_OLDEST,
@@ -41,9 +45,9 @@ from ui.reader_inbox import (
     SORT_SUBJECT,
     build_rows,
     detail_states,
+    display_date,
     filter_rows,
-    selected_index,
-    table_key,
+    row_label,
 )
 from ui.view_state import (
     CLASSIC,
@@ -268,6 +272,11 @@ def test_highlights_for_email_4_of_thread_a():
     assert by_text["several deadlines"].sources == {"model"}
     assert by_text["I need to prioritize accordingly"].context  # the model sentence that quotes it
     assert "Li Wei" in by_text
+    assert by_text["I will review when I get a chance"].primary and by_text["Li Wei"].primary
+    assert not by_text["several deadlines"].primary and not by_text["I need to prioritize accordingly"].primary
+    html = body_html(body, hs)
+    assert '<mark class="sm-hl">I will review when I get a chance</mark>' in html  # the paired sentence: full mark
+    assert '<mark class="sm-hl-soft">several deadlines</mark>' in html  # model-only quote: underline
     # no overlaps
     ordered = sorted(hs, key=lambda h: h.start)
     assert all(a.end <= b.start for a, b in zip(ordered, ordered[1:]))
@@ -276,11 +285,14 @@ def test_highlights_for_email_4_of_thread_a():
 def test_casebook_renders_from_cache_and_follows_the_email_strip(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
     text = _text(at)
-    assert "Re: Request for Recommendation Letter" in text and "Jan 18, 2026" in text
+    assert "Request for Recommendation Letter" in text and "Jan 18, 2026" in text
+    assert "Li Wei and Prof. Zhang · 4 messages · Power Asymmetry + Tone Cooling" in text
     assert "Email 4 of 4" in text
     assert "Replied 5 days after email 3" in text
     assert "Model interpretation" in text and "Scenario notes" in text
     assert "Open email 2" in text
+    # the primary entry to the replies sits in the notes column, next to the email
+    assert find(at, "button", key="reader_compare_replies_top").label == "Compare replies →"
 
     find(at, "button", key="reader_open_email_4_2").click().run()
     assert find(at, "radio", key="reader_email").value == 2
@@ -300,11 +312,12 @@ def test_casebook_renders_from_cache_and_follows_the_email_strip(monkeypatch, st
 
 def test_compare_replies_button_opens_both_drafts_and_back(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
-    find(at, "button", key="reader_compare_replies").click().run()
+    find(at, "button", key="reader_compare_replies_top").click().run()
     assert find(at, "radio", key="reader_page").value == "replies"
     text = _text(at)
     assert "Literal reading" in text and "Context-aware reading" in text
-    assert "Generation conditions · PIC-conditioned" in text
+    assert "Generated together in one DeepSeek request using the thread and its PIC analysis." in text
+    assert "Generation conditions · PIC-conditioned" in text  # behind "Generation details"
     assert "I have prepared a bullet-point summary" in text  # kept as written, for the reader to judge
     assert "Additional baseline — GPT-OSS 20B" in text
     find(at, "button", key="reader_back_to_case").click().run()
@@ -328,6 +341,7 @@ def test_replies_state_the_generation_condition_actually_cached(monkeypatch, str
     text = _text(at)
     assert f"Generation conditions · {tier}" in text
     if tier == "PIC-conditioned":
+        assert "Generated together in one DeepSeek request using the thread and its PIC analysis." in text
         assert "temperature 0.5" in text and "PIC analysis" in text
     else:
         assert "temperature 0.3" in text and "author-listed pragmatic signals" in text and "no PIC analysis" in text
@@ -421,15 +435,28 @@ def test_filter_rows_search_risk_and_sort():
     assert [r["_idx"] for r in filter_rows(rows, "", RISK_ANY, SORT_SUBJECT)] == [0, 4, 1, 3, 2, 5]
 
 
-def test_selected_index_maps_display_rows_to_the_original_index():
-    emails, triage_map, sim_cache = _rows()
-    display = filter_rows(build_rows(emails, triage_map, sim_cache), "Negative CTC", RISK_ANY, SORT_NEWEST)
-    assert selected_index(display, [0]) == 3
-    assert selected_index(display, [3]) == 0  # the grid reports original-row indices even after its own sort
-    assert selected_index(display, []) is None
-    assert selected_index(display, [9]) is None
-    assert selected_index(display, ["0"]) is None
-    assert table_key(display) != table_key(display[:3])
+def test_row_label_names_the_open_email_and_its_original_index():
+    row = {"Subject": "SCE Negative CTC Claim", "From": "Williams, Robert C.", "Risk": "caution", "Email": "#397"}
+    assert row_label(row, "2001-10-17T20:30:59+00:00", False) == (
+        "SCE Negative CTC Claim  ·  Williams, Robert C.  ·  17 Oct 2001  ·  caution  ·  #397"
+    )
+    assert row_label(row, "2001-10-17T20:30:59+00:00", True).startswith("▶ ")
+    assert display_date("not a date") == "not a date"
+    assert display_date("") == ""
+    assert MAX_ROWS == 60
+
+
+def test_case_header_uses_the_thread_subject_as_title():
+    assert case_title(THREAD_A, "Thread A · Recommendation Letter") == "Request for Recommendation Letter"
+    assert case_title({"messages": [{"subject": ""}]}, "label") == "label"
+    assert case_title(None, "label") == "label"
+    assert _participants(THREAD_A["messages"]) == "Li Wei and Prof. Zhang"
+    assert _participants([{"from": "A <a@x>"}, {"from": "B <b@x>"}, {"from": "C <c@x>"}, {"from": "A <a@x>"}]) == "A, B and C"
+    assert _participants([]) == ""
+    assert same_subject("Re: Request for Recommendation Letter", "Request for Recommendation Letter")
+    assert same_subject("FW: Fwd: x", "x")
+    assert not same_subject("VPN server address?", "Other")
+    assert not same_subject("", "")
 
 
 def test_detail_states_distinguish_available_skipped_and_missing():
@@ -477,12 +504,28 @@ def test_real_snapshot_negative_ctc_and_triage_only_record():
 def test_reader_inbox_search_select_and_layout_round_trip(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
     find(at, "radio", key="reader_page").set_value("inbox").run()
-    assert "401 emails, 2001-08-31 to 2001-10-22" in _text(at)
+    assert "401 emails, 31 Aug 2001 to 22 Oct 2001" in _text(at)
     assert "Email #400" in _text(at)  # newest by default
+    assert "Showing the first 60 of 401" in _text(at)  # the unfiltered list is capped, a search is not
 
     find(at, "text_input", key="reader_inbox_q").set_value("Negative CTC").run()
     assert "4 of 401 emails matching" in _text(at)
-    assert "Selected before this search" in _text(at)  # #400 is not among the four rows: stated, not silently swapped
+    rows = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_inbox_row_")}
+    assert sorted(rows) == [f"reader_inbox_row_{i}" for i in (331, 335, 395, 397)]
+    assert rows["reader_inbox_row_397"].endswith("#397") and rows["reader_inbox_row_331"].endswith("#331")
+    assert "Opened before this search" in _text(at)  # #400 is not among the four rows: stated, not silently swapped
+    assert not any(b.label.startswith("▶") for b in at.button)  # and no row pretends to be the open one
+
+    # A row is opened by its button; the marker then follows that email through a re-sort.
+    find(at, "button", key="reader_inbox_row_335").click().run()
+    assert "Email #335" in _text(at)
+    assert find(at, "button", key="reader_inbox_row_335").label.startswith("▶ ")
+    find(at, "selectbox", key="reader_inbox_sort").set_value("oldest").run()
+    assert "Email #335" in _text(at)
+    assert find(at, "button", key="reader_inbox_row_335").label.startswith("▶ ")  # same email, new position
+    assert not find(at, "button", key="reader_inbox_row_331").label.startswith("▶ ")
+    find(at, "button", key="reader_inbox_row_331").click().run()
+    assert "Email #331" in _text(at) and "Triage: warning" in _text(at)
 
     find(at, "selectbox", key="reader_inbox_sort").set_value("subject").run()
     find(at, "text_input", key="reader_inbox_q").set_value("zzz").run()

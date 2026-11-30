@@ -90,12 +90,15 @@ Reader (default, ?view=reader) — written for a first-time reader
     Casebook │ Replies │ Thread detail │ Data & methods │ Enron inbox
     · Casebook: one email at a time, wording the analysis quotes marked in the
       text, the earlier wording it is contrasted with, the reply gap computed
-      from the dates, then the stored analysis of that email (labelled
-      "Model interpretation"); the dataset author's notes sit collapsed apart.
+      from the dates, a "Compare replies" entry beside the email, then the
+      stored analysis of that email (labelled "Model interpretation"); the
+      dataset author's notes sit collapsed apart.
     · Replies: the two drafts one model wrote in one request, at the same
       level, with the generation conditions read from what is cached.
     · Enron inbox: the whole snapshot searchable by subject and filterable by
-      risk, one row selectable, the email with its triage and stored detail.
+      risk; each result is a row button carrying the email's original index,
+      and the selected row is the email shown below with its triage and
+      stored detail.
 
 Classic (?view=classic) — the full interface for readers who know the project
     Sidebar radio: [Scenario Explorer | Inbox Simulator | Real Data Dashboard]
@@ -331,7 +334,7 @@ email-agent/
     ├── reader_replies.py       # Replies: literal vs context-aware drafts + generation conditions + optional baseline
     ├── reader_detail.py        # Thread detail (overview modules + reply strategies, reusing the Classic renderers)
     ├── reader_methods.py       # Data & methods: three prompting conditions for the case + mailbox data
-    ├── reader_inbox.py         # Enron inbox: search / risk filter / single-row table → email, triage, stored detail
+    ├── reader_inbox.py         # Enron inbox: search / risk filter / sort, one row button per email → email, triage, stored detail
     ├── classic.py              # Classic layout shell: sidebar modes + Scenario Explorer sections + paste mode
     ├── subtext_tab.py           # PIC Analysis (default section): email ↔ analysis aligned by email_index
     ├── draft_tab.py             # Reply Comparison: literal-only vs pragmatics-aware drafts (+ optional GPT-OSS)

@@ -137,6 +137,11 @@ class Highlight:
     #: ``sender``), only for "before → after" entries.
     contrast: Optional[dict[str, Any]] = None
 
+    @property
+    def primary(self) -> bool:
+        """Wording the author paired or listed — the sentence the case is about."""
+        return bool(self.contrast) or "author" in self.sources
+
 
 def _positions(span: str, messages: list[dict[str, Any]]) -> list[int]:
     return [p for p, m in enumerate(messages, 1) if locate(span, m.get("body", "") or "")]
@@ -225,8 +230,11 @@ def highlights_for(
 # ---------------------------------------------------------------------------
 
 
-def _mark(text: str) -> str:
-    return f'<mark class="sm-hl">{escape(text)}</mark>'
+def _mark(text: str, soft: bool = False) -> str:
+    """A verbatim quote. Paired or author-listed wording gets the full mark;
+    spans only the model quoted get the soft one (underline), so the sentence
+    the case is about stays the most visible one."""
+    return f'<mark class="{"sm-hl-soft" if soft else "sm-hl"}">{escape(text)}</mark>'
 
 
 def body_html(body: str, highlights: list[Highlight]) -> str:
@@ -235,7 +243,7 @@ def body_html(body: str, highlights: list[Highlight]) -> str:
     last = 0
     for h in highlights:
         out.append(escape(body[last:h.start]))
-        out.append(_mark(h.text))
+        out.append(_mark(h.text, soft=not h.primary))
         last = h.end
     out.append(escape(body[last:]))
     return "".join(out)
@@ -262,7 +270,7 @@ def sentence_html(sentence: str, highlights: list[Highlight]) -> str:
         if start < last:
             continue
         out.append(escape(sentence[last:start]))
-        out.append(_mark(sentence[start:end]))
+        out.append(_mark(sentence[start:end], soft=True))
         last = end
     out.append(escape(sentence[last:]))
     return "".join(out)
@@ -282,8 +290,26 @@ def tone_of(by_position: dict[int, dict[str, Any]], pos: int) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _render_email(msg: dict[str, Any], pos: int, n: int, highlights: list[Highlight]) -> None:
-    st.markdown(f"#### {escape(msg.get('subject') or '(no subject)')}", unsafe_allow_html=True)
+_RE_PREFIX = re.compile(r"^\s*(re|fw|fwd)\s*:\s*", re.IGNORECASE)
+
+
+def same_subject(a: Any, b: Any) -> bool:
+    """True when two subject lines name the same thread (``Re:`` and ``Fwd:``
+    prefixes ignored)."""
+    def norm(value: Any) -> str:
+        text = str(value or "").strip()
+        while True:
+            stripped = _RE_PREFIX.sub("", text)
+            if stripped == text:
+                return text.strip().lower()
+            text = stripped
+    return norm(a) == norm(b) and bool(norm(a))
+
+
+def _render_email(msg: dict[str, Any], pos: int, n: int, highlights: list[Highlight], thread_subject: Any = None) -> None:
+    subject = msg.get("subject") or "(no subject)"
+    if not same_subject(subject, thread_subject):
+        st.markdown(f"#### {escape(subject)}", unsafe_allow_html=True)
     to_name = sender_name(msg.get("to")) if msg.get("to") else ""
     route = f"{sender_name(msg.get('from'))} to {to_name}" if to_name else sender_name(msg.get("from"))
     st.markdown(
@@ -304,7 +330,10 @@ def _render_notes(
     paired = [h for h in highlights if h.contrast]
     if paired:
         st.markdown("**Earlier wording in this thread**")
-        st.caption("Pairs listed in the scenario notes; each quote matched verbatim against the emails.")
+        st.caption(
+            "Pairs listed in the scenario notes, each quote matched verbatim against the emails; "
+            "dotted underlines in the email are the model's own quotes."
+        )
         opened: set[int] = set()
         for i, h in enumerate(paired):
             c = h.contrast or {}
@@ -334,19 +363,17 @@ def _render_notes(
         )
 
     if pos > 1:
-        st.markdown(f"**Earlier in this thread** ({pos - 1} of {len(messages)} emails)")
-        for p in range(1, pos):
-            m = messages[p - 1]
-            tone = tone_of(by_position, p)
-            tone_html = f"&nbsp;{tone_pill(tone)}" if tone else ""
-            st.markdown(
-                f'<div class="sm-reading-note">{p} &middot; {escape(short_date(m.get("date")))} &middot; '
-                f'{escape(sender_name(m.get("from")))}{tone_html}</div>',
-                unsafe_allow_html=True,
-            )
-    model_quotes = [h for h in highlights if "model" in h.sources and h.contrast is None]
-    if model_quotes:
-        st.caption("Highlighted in the email: " + ", ".join(f"“{escape(h.text)}”" for h in model_quotes) + " — quoted by the model below.")
+        with st.expander(f"Earlier in this thread ({pos - 1} of {len(messages)} emails)"):
+            for p in range(1, pos):
+                m = messages[p - 1]
+                tone = tone_of(by_position, p)
+                tone_html = f"&nbsp;{tone_pill(tone)}" if tone else ""
+                st.markdown(
+                    f'<div class="sm-reading-note">{p} &middot; {escape(short_date(m.get("date")))} &middot; '
+                    f'{escape(sender_name(m.get("from")))}{tone_html}</div>',
+                    unsafe_allow_html=True,
+                )
+    st.button("Compare replies →", key="reader_compare_replies_top", type="primary", on_click=go_to_reader_page("replies"))
 
 
 def _render_interpretation(analysis: dict[str, Any], pos: int, highlights: list[Highlight]) -> None:
@@ -477,7 +504,7 @@ def render_casebook(thread_data: dict) -> None:
     with st.container(key="sm-casebook"):
         email_col, notes_col = st.columns([3, 2])
         with email_col:
-            _render_email(msg, pos, n, highlights)
+            _render_email(msg, pos, n, highlights, thread_data.get("subject") or (messages[0].get("subject") if messages else None))
         with notes_col:
             _render_notes(highlights, messages, pos, by_position)
 

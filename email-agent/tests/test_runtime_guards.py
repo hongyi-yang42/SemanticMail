@@ -225,7 +225,7 @@ def test_app_default_load_is_reader_casebook_from_real_cache(monkeypatch, mock_n
     assert "I will review when I get a chance" in text
     assert "Sure, happy to help!" in text
     assert "5 days" in text
-    assert "Re: Request for Recommendation Letter" in text and "Jan 18, 2026" in text
+    assert "Request for Recommendation Letter" in text and "Jan 18, 2026" in text
     assert "not precomputed" not in text.lower()
     _no_generate(at)
 

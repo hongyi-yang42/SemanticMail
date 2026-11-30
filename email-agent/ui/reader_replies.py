@@ -70,13 +70,23 @@ def _render_draft(title: str, draft: dict[str, Any], signals_heading: str) -> No
                 st.markdown(f"- {s}")
 
 
+#: One line per tier, shown above the drafts; the full wording sits behind
+#: "Generation details" so the drafts start high on the page.
+TIER_SHORT = {
+    "pic_conditioned": "Generated together in one DeepSeek request using the thread and its PIC analysis.",
+    "signal_list_only": "Generated together in one DeepSeek request using the thread and its author-listed signals (no PIC analysis).",
+}
+
+
 def _render_generation_conditions(tier: str) -> None:
-    st.markdown(f"**Generation conditions** · {TIER_LABELS.get(tier, tier)}")
-    st.caption(DRAFT_TIER_DESCRIPTIONS.get(tier, ""))
-    st.caption(
-        "Both drafts come from that one request — a controlled contrast inside one model, "
-        "not a comparison between models. Shown as written; neither is ranked."
-    )
+    st.caption(TIER_SHORT.get(tier, DRAFT_TIER_DESCRIPTIONS.get(tier, "")))
+    with st.expander("Generation details"):
+        st.markdown(f"**Generation conditions** · {TIER_LABELS.get(tier, tier)}")
+        st.caption(DRAFT_TIER_DESCRIPTIONS.get(tier, ""))
+        st.caption(
+            "Both drafts come from that one request — a controlled contrast inside one model, "
+            "not a comparison between models. Shown as written; neither is ranked."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -89,10 +99,7 @@ def render_reader_replies(thread_data: dict) -> None:
     messages = thread_data.get("messages", [])
     last = messages[-1] if messages else {}
     st.markdown(f"#### Replies to email {len(messages)} · {escape(sender_name(last.get('from')))}")
-    st.caption(
-        "Two replies written together by one model in one request: one answers only "
-        "the literal content, the other acts on pragmatic signals."
-    )
+    st.caption("Two replies to it, written together by one model: one answers only the literal content, the other acts on pragmatic signals.")
 
     resolved = resolve_draft(thread_data, cached_text)
     baseline_text = cached_text(baseline_request(thread_data))

@@ -1,24 +1,22 @@
 """Reader — Enron inbox: the whole mailbox snapshot, searchable by subject and
-filterable by risk, with one row selectable; the selected email with its
-triage and stored detail.
+filterable by risk, one row selectable; the selected email with its triage and
+stored detail.
 
-Row → email goes through the original index carried in the table's "Email"
-column. Streamlit reports a selected row as an index into the dataframe it
-was given (it maps the grid's own sorting back), so ``display[r]["_idx"]`` is
-the original index whatever order the grid shows; the table widget's key
-includes the row order, so a new search or sort starts from an empty
-selection instead of inheriting a row position that now means another email.
-Cache lookups keep the repository's identifier scheme (``simulator_cache``
-keyed by the index as a string, ``triage_results`` by ``_email_idx``).
+The result list is a column of native row buttons, one per email, each
+carrying its original index in the label (``#331``) and in its widget key.
+A row is selected by clicking anywhere on it, the open email *is* the
+selected row (no separate highlight state that a re-sort could detach from
+the detail), and sorting happens only through the Sort control. Cache lookups
+keep the repository's identifier scheme (``simulator_cache`` keyed by the
+index as a string, ``triage_results`` by ``_email_idx``).
 """
 
 from __future__ import annotations
 
 import email.utils
-import hashlib
+from datetime import datetime
 from typing import Any, Optional
 
-import pandas as pd
 import streamlit as st
 
 from ui.components import escape
@@ -56,11 +54,13 @@ SORT_LABELS = {
 }
 _RISK_RANK = {"critical": 0, "warning": 1, "caution": 2, "safe": 3}
 
-COLUMNS = ["Email", "Date", "From", "Subject", "Risk"]
+#: Rows rendered as buttons; beyond this the reader narrows the search.
+MAX_ROWS = 60
+_ROW_PX = 50
 
 
 # ---------------------------------------------------------------------------
-# Rows, filtering, sorting, selection — pure
+# Rows, filtering, sorting, labels — pure
 # ---------------------------------------------------------------------------
 
 
@@ -74,18 +74,39 @@ def _instant(value: Any) -> tuple[int, Any]:
         return (1, text)
 
 
+def display_date(value: Any) -> str:
+    """"17 Oct 2001" from an ISO 8601 or RFC 2822 timestamp; the first ten
+    characters when it does not parse."""
+    text = str(value or "").strip()
+    d = None
+    try:
+        d = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            d = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            d = None
+    if d is None:
+        try:
+            d = datetime.strptime(text[:10], "%Y-%m-%d")
+        except ValueError:
+            return text[:10]
+    return f"{d.day} {d:%b %Y}"
+
+
 def build_rows(emails: list[dict[str, Any]], triage_map: dict, sim_cache: dict) -> list[dict[str, Any]]:
     """One display row per email, carrying its original index."""
     rows = []
     for i, e in enumerate(emails):
         triage = resolve_triage(sim_cache.get(str(i)), triage_map, i)
+        stamp = e.get("date_iso") or e.get("date") or ""
         rows.append(
             {
                 "_idx": i,
                 "_message_id": e.get("message_id", ""),
-                "_instant": _instant(e.get("date_iso") or e.get("date")),
+                "_instant": _instant(stamp),
                 "Email": f"#{i}",
-                "Date": (e.get("date_iso") or "")[:10],
+                "Date": str(stamp)[:10],
                 "From": (e.get("from") or "?").split("<")[0].strip() or "?",
                 "Subject": e.get("subject") or "(no subject)",
                 "Risk": triage.get("risk_level") or UNKNOWN_RISK,
@@ -115,20 +136,11 @@ def filter_rows(
     return out
 
 
-def selected_index(display_rows: list[dict[str, Any]], selection_rows: Any) -> Optional[int]:
-    """Original email index for the first selected row of ``display_rows``;
-    ``None`` when nothing is selected or the index is out of range."""
-    if not selection_rows:
-        return None
-    r = selection_rows[0]
-    if isinstance(r, bool) or not isinstance(r, int) or not 0 <= r < len(display_rows):
-        return None
-    return int(display_rows[r]["_idx"])
-
-
-def table_key(display_rows: list[dict[str, Any]]) -> str:
-    digest = hashlib.md5(",".join(str(r["_idx"]) for r in display_rows).encode()).hexdigest()[:8]
-    return f"reader_inbox_table_{digest}"
+def row_label(row: dict[str, Any], stamp: str, selected: bool) -> str:
+    """One result row: subject · sender · date · risk · original index. The
+    open row is marked; the index is what the detail heading below repeats."""
+    marker = "▶ " if selected else ""
+    return f"{marker}{row['Subject']}  ·  {row['From']}  ·  {display_date(stamp)}  ·  {row['Risk']}  ·  {row['Email']}"
 
 
 def detail_states(cache_entry: Optional[dict[str, Any]], triage: dict[str, Any]) -> dict[str, str]:
@@ -159,6 +171,10 @@ def _clear_search() -> None:
     st.session_state["nav_inbox_risk"] = RISK_ANY
 
 
+def _select(idx: int) -> None:
+    st.session_state["nav_inbox_idx"] = int(idx)
+
+
 # ---------------------------------------------------------------------------
 # Page
 # ---------------------------------------------------------------------------
@@ -174,8 +190,8 @@ def render_reader_inbox() -> None:
 
     st.markdown("#### Enron inbox · dasovich-j")
     st.caption(
-        f"{summary['count']} emails, {summary['first']} to {summary['last']}, read as Jeff Dasovich. "
-        "Search the whole snapshot by subject; every count below is computed from it."
+        f"{summary['count']} emails, {display_date(summary['first'])} to {display_date(summary['last'])}, "
+        "read as Jeff Dasovich. Search the whole snapshot by subject; every count below is computed from it."
     )
 
     query = st.session_state.get("nav_inbox_q", "")
@@ -211,6 +227,10 @@ def render_reader_inbox() -> None:
 
     rows = build_rows(emails, triage_map, sim_cache)
     display = filter_rows(rows, query, risk, sort)
+    selected = st.session_state.get("nav_inbox_idx")
+    if selected is None or not 0 <= selected < len(emails):
+        selected = len(emails) - 1
+        st.session_state["nav_inbox_idx"] = selected
     st.caption(
         f"{len(display)} of {len(rows)} emails"
         + (f" matching “{escape(query.strip())}”" if query.strip() else "")
@@ -218,43 +238,37 @@ def render_reader_inbox() -> None:
     )
 
     if display:
-        state = st.dataframe(
-            pd.DataFrame([{c: r[c] for c in COLUMNS} for r in display]),
-            hide_index=True,
-            use_container_width=True,
-            height=440,
-            column_order=COLUMNS,
-            column_config={
-                "Email": st.column_config.TextColumn("Email", width=72, help="Original index of the email in the snapshot"),
-                "Date": st.column_config.TextColumn("Date", width=100),
-                "Risk": st.column_config.TextColumn("Risk", width=84),
-            },
-            selection_mode="single-row",
-            on_select="rerun",
-            key=table_key(display),
-        )
-        picked = selected_index(display, state.selection.rows)
-        if picked is not None:
-            st.session_state["nav_inbox_idx"] = picked
+        shown = display[:MAX_ROWS]
+        # Up to eight rows flow at their natural height (a wrapped row on a
+        # phone is two lines); longer lists scroll inside a fixed box.
+        with st.container(key="sm-inbox-list", height=None if len(shown) <= 8 else 8 * _ROW_PX, border=False):
+            for r in shown:
+                idx = int(r["_idx"])
+                if st.button(
+                    row_label(r, emails[idx].get("date_iso") or emails[idx].get("date"), selected == idx),
+                    key=f"reader_inbox_row_{idx}",
+                    use_container_width=True,
+                    on_click=_select,
+                    args=(idx,),
+                ):
+                    st.session_state["nav_inbox_idx"] = idx
+        if len(display) > len(shown):
+            st.caption(f"Showing the first {len(shown)} of {len(display)}; search or filter to narrow.")
     else:
         st.info("No email in the snapshot matches this search.")
         st.button("Clear the search", key="reader_inbox_clear", on_click=_clear_search)
 
     st.divider()
 
-    selected = st.session_state.get("nav_inbox_idx")
-    if selected is None or not 0 <= selected < len(emails):
-        selected = len(emails) - 1
-        st.session_state["nav_inbox_idx"] = selected
     email_dict = emails[selected]
     cache_entry = sim_cache.get(str(selected))
     triage = resolve_triage(cache_entry, triage_map, selected)
     states = detail_states(cache_entry, triage)
-    in_display = any(r["_idx"] == selected for r in display)
+    listed = any(r["_idx"] == selected for r in display[:MAX_ROWS])
 
     st.markdown(f"#### Email #{selected}")
-    if not in_display:
-        st.caption("Selected before this search; it is not among the rows currently listed.")
+    if not listed:
+        st.caption("Opened before this search; it is not among the rows currently listed.")
     st.markdown(
         '<div class="sm-reading-note">'
         f'Triage: {escape(triage.get("risk_level") or UNKNOWN_RISK) if triage else "not available"} &middot; '

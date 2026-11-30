@@ -5,9 +5,12 @@ hang off the same case selector. Only the selected page renders per run."""
 
 from __future__ import annotations
 
+from typing import Optional
+
 import streamlit as st
 
 from data.scenario_labels import scenario_label
+from ui.components import escape, sender_name
 from ui.reader_casebook import render_casebook
 from ui.reader_detail import render_reader_detail
 from ui.reader_inbox import render_reader_inbox
@@ -53,8 +56,31 @@ def _write_paste() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Case header: title on the left, "Choose case" beside it
+# Case header: the thread subject as the title, the case label as an eyebrow,
+# "Choose case" beside it
 # ---------------------------------------------------------------------------
+
+
+def _participants(messages: list[dict]) -> str:
+    """"Li Wei and Prof. Zhang" — the distinct senders, in order of appearance."""
+    names: list[str] = []
+    for m in messages:
+        name = sender_name(m.get("from"))
+        if name not in names:
+            names.append(name)
+    if not names:
+        return ""
+    if len(names) == 1:
+        return names[0]
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def case_title(thread_data: Optional[dict], label: str) -> str:
+    """What the case is called on the page: the thread's subject when there is
+    one (what the reader reads), else the case label."""
+    messages = (thread_data or {}).get("messages") or []
+    subject = str(messages[0].get("subject") or "").strip() if messages else ""
+    return subject or label
 
 
 def _render_case_header() -> None:
@@ -67,13 +93,23 @@ def _render_case_header() -> None:
             st.selectbox("Choose case", options, index=options.index(expected), key="reader_case", on_change=_write_case)
         with title_col:
             title = current_case()
+            thread = current_thread_data()
             if title == PASTE_CASE:
-                st.markdown("### Pasted email")
+                st.caption("Pasted email")
+                st.markdown(f"### {escape(case_title(thread, 'Pasted email'))}")
                 st.caption("Analysed ad hoc in local development; nothing is precomputed for it.")
-            else:
-                st.markdown(f"### {scenario_label(title)}")
-                thread = current_thread_data() or {}
-                st.caption(thread.get("scenario", ""))
+                return
+            label = scenario_label(title)
+            st.caption(label)
+            st.markdown(f"### {escape(case_title(thread, label))}")
+            messages = thread.get("messages", []) if thread else []
+            meta = " · ".join(part for part in (
+                _participants(messages),
+                f"{len(messages)} message{'s' if len(messages) != 1 else ''}" if messages else "",
+                (thread or {}).get("scenario", ""),
+            ) if part)
+            if meta:
+                st.caption(meta)
 
 
 def _render_paste_input() -> None:
