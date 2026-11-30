@@ -106,6 +106,25 @@ def find(at, kind: str, *, key=None, label=None):
                          f"{[(e.key, getattr(e, 'label', None)) for e in getattr(at, kind)]}")
 
 
+def block_for(at, key: str):
+    """The innermost AppTest block whose direct children include the element
+    with widget ``key``. A keyed ``st.container`` is not addressable by its key
+    in the element tree, so a container is found through what it holds."""
+    from streamlit.testing.v1.element_tree import Block
+
+    found = None
+    for node in at.main:  # depth-first: the last match is the innermost
+        if isinstance(node, Block) and any(getattr(c, "key", None) == key for c in node.children.values()):
+            found = node
+    assert found is not None, f"no block directly containing key={key!r}"
+    return found
+
+
+def direct(block) -> list:
+    """A block's direct children, in render order."""
+    return [block.children[i] for i in sorted(block.children)]
+
+
 def seed_cache(cache_dir, system_prompt: str, user_prompt: str, temperature: float,
                model: str, response: Any) -> None:
     """Write a fake cache entry that matches the given call signature."""

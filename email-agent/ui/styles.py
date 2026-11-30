@@ -2,9 +2,11 @@
 
 Only what native Streamlit widgets cannot express: page padding, literal
 wrapped email text, highlight marks, left-aligned button text for the inbox
-list, and the minimum column widths that let a keyed column row wrap on
-narrow screens. Everything else uses theme variables and native containers
-so light/dark and narrow layouts keep working.
+list, the minimum column widths that let a keyed column row wrap on narrow
+screens, and the two width-dependent rules that wrapping alone cannot
+express (which Replies layout is shown, where the Casebook's thread-so-far
+sits). Everything else uses theme variables and native containers so
+light/dark and narrow layouts keep working.
 """
 
 import streamlit as st
@@ -88,7 +90,7 @@ def inject_styles() -> None:
         .st-key-sm-topbar [data-testid="stColumn"],
         .st-key-sm-case-header [data-testid="stColumn"],
         .st-key-sm-casebook [data-testid="stColumn"],
-        .st-key-sm-replies [data-testid="stColumn"] {
+        .st-key-sm-replies-wide [data-testid="stColumn"] {
             flex-grow: 1;
         }
         .st-key-sm-topbar [data-testid="stColumn"]:nth-child(1),
@@ -102,13 +104,39 @@ def inject_styles() -> None:
             min-width: 17rem;
         }
         .st-key-sm-casebook [data-testid="stColumn"]:nth-child(1) {
-            min-width: 24rem;
+            /* never wider than the row itself: a phone narrower than 24rem
+               shows the whole email, not a few pixels of sideways scroll */
+            min-width: min(24rem, 100%);
         }
         .st-key-sm-casebook [data-testid="stColumn"]:nth-child(2) {
             min-width: 18rem;
         }
-        .st-key-sm-replies [data-testid="stColumn"] {
+        .st-key-sm-replies-wide [data-testid="stColumn"] {
             min-width: 20rem;
+        }
+
+        /* Narrow screens (below 47rem = 752px, where the Casebook's 24rem +
+           18rem columns plus gap and page padding stop fitting side by side).
+           The Replies page renders both layouts and hides the one that does
+           not apply: display:none leaves no blank space and keeps the hidden
+           widgets out of the Tab order. The Casebook's notes column has
+           stacked under the email; its thread-so-far (sm-casebook-history, a
+           block Streamlit wraps in a layout wrapper, and the wrapper is the
+           flex item) moves below the Compare replies button so the order
+           reads: key wording, earlier wording, Compare replies, the rest of
+           the thread, then the full analysis. */
+        @media (max-width: 751.98px) {
+            .st-key-sm-replies-wide {
+                display: none;
+            }
+            .st-key-sm-casebook [data-testid="stLayoutWrapper"]:has(> .st-key-sm-casebook-history) {
+                order: 1;
+            }
+        }
+        @media (min-width: 752px) {
+            .st-key-sm-replies-narrow {
+                display: none;
+            }
         }
         </style>
         """,

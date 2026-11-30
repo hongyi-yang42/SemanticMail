@@ -24,24 +24,12 @@ TIER_LABELS = {
     "pic_conditioned": "PIC-conditioned",
     "signal_list_only": "Signal-list only",
 }
-LAYOUT_BOTH = "both"
-LAYOUT_ONE = "one"
-LAYOUT_OPTIONS = (LAYOUT_BOTH, LAYOUT_ONE)
-LAYOUT_LABELS = {LAYOUT_BOTH: "Both drafts", LAYOUT_ONE: "One at a time"}
 DRAFT_TITLES = ("Literal reading", "Context-aware reading")
 
 
 # ---------------------------------------------------------------------------
-# Layout preference (session only — a screen-size convenience, not a position)
+# Narrow-screen switcher (session only — which of the two drafts is open)
 # ---------------------------------------------------------------------------
-
-
-def _layout() -> str:
-    return st.session_state.get("nav_replies_layout", LAYOUT_BOTH)
-
-
-def _write_layout() -> None:
-    st.session_state["nav_replies_layout"] = st.session_state["reader_replies_layout"]
 
 
 def _write_pick() -> None:
@@ -136,24 +124,17 @@ def render_reader_replies(thread_data: dict) -> None:
                 (DRAFT_TITLES[0], draft_result["naive_draft"], "Signals it ignores"),
                 (DRAFT_TITLES[1], draft_result["smart_draft"], "Signals it addresses"),
             )
-            synced("reader_replies_layout", _layout())
-            st.radio(
-                "Draft layout",
-                LAYOUT_OPTIONS,
-                index=LAYOUT_OPTIONS.index(_layout()),
-                format_func=lambda o: LAYOUT_LABELS[o],
-                horizontal=True,
-                key="reader_replies_layout",
-                on_change=_write_layout,
-                help="Side by side when the screen is wide enough; on a narrow screen pick one at a time.",
-            )
-            if _layout() == LAYOUT_BOTH:
-                with st.container(key="sm-replies"):
-                    cols = st.columns(2)
-                    for col, (title, draft, heading) in zip(cols, drafts):
-                        with col:
-                            _render_draft(title, draft, heading)
-            else:
+            # The screen width picks the layout (ui/styles.py): both drafts
+            # side by side when wide, a switcher and the chosen draft when
+            # narrow. Both are rendered from this one resolution and the
+            # inapplicable one is display:none — no blank space, not in the
+            # Tab order — so there is no layout toggle to operate first.
+            with st.container(key="sm-replies-wide"):
+                cols = st.columns(2)
+                for col, (title, draft, heading) in zip(cols, drafts):
+                    with col:
+                        _render_draft(title, draft, heading)
+            with st.container(key="sm-replies-narrow"):
                 pick = st.session_state.get("nav_replies_pick", 0)
                 if pick not in (0, 1):
                     pick = 0
@@ -164,6 +145,7 @@ def render_reader_replies(thread_data: dict) -> None:
                     index=pick,
                     format_func=lambda i: DRAFT_TITLES[i],
                     horizontal=True,
+                    label_visibility="collapsed",
                     key="reader_replies_pick",
                     on_change=_write_pick,
                 )

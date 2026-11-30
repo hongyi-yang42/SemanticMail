@@ -8,6 +8,7 @@ cache and local snapshot and any model client forbidden (``strict_network``).
 
 from __future__ import annotations
 
+import html
 import os
 import re
 from datetime import date
@@ -15,7 +16,10 @@ from datetime import date
 import pytest
 
 from data.threads import THREAD_MAP
-from tests.conftest import find
+from prompts.requests import resolve_draft
+from tests.conftest import block_for, direct, find
+from ui.components import cached_text
+from ui.draft_tab import _draft_text, parse_draft_result
 from ui.inbox_simulator import (
     DRAFT_AVAILABLE,
     DRAFT_MISSING,
@@ -350,19 +354,71 @@ def test_replies_state_the_generation_condition_actually_cached(monkeypatch, str
     assert "Literal reading" in text and "Context-aware reading" in text
 
 
-def test_replies_one_at_a_time_layout(monkeypatch, strict_network):
+_BODY_OPEN = '<div class="sm-email-body">'
+
+
+def _draft_shown(block) -> tuple[list[str], str]:
+    """The draft titles directly under ``block`` and the body that follows the
+    first of them, as plain text."""
+    nodes = direct(block)
+    i = next(i for i, n in enumerate(nodes) if n.type == "markdown" and n.value.startswith("#### "))
+    titles = [n.value[len("#### "):] for n in nodes if n.type == "markdown" and n.value.startswith("#### ")]
+    body = nodes[i + 1].value
+    assert body.startswith(_BODY_OPEN) and body.endswith("</div>"), body
+    return titles, html.unescape(body[len(_BODY_OPEN):-len("</div>")])
+
+
+def _titles(block) -> list[str]:
+    return [n.value[len("#### "):] for n in block if n.type == "markdown" and n.value.startswith("#### ")]
+
+
+def test_replies_narrow_switcher_shows_the_chosen_draft_under_its_title(monkeypatch, strict_network):
+    """The screen width picks the layout (``ui/styles.py``); both are rendered
+    from one resolution, so AppTest sees both. The narrow one holds the
+    switcher and only the chosen draft, under its own title; the wide one both
+    drafts side by side. No layout toggle comes before the switcher, and the
+    generation conditions are stated once."""
+    resolved = resolve_draft(THREAD_A, cached_text)
+    parsed = parse_draft_result(cached_text(resolved.request))
+    bodies = [_draft_text(parsed["naive_draft"]), _draft_text(parsed["smart_draft"])]
+
     at = _app(monkeypatch).run()
     find(at, "radio", key="reader_page").set_value("replies").run()
-    find(at, "radio", key="reader_replies_layout").set_value("one").run()
-    assert "Literal reading" in _text(at) and "Context-aware reading" not in _text(at)
+    assert not any(r.key == "reader_replies_layout" for r in at.radio)
+    pick = find(at, "radio", key="reader_replies_pick")
+    assert pick.options == ["Literal reading", "Context-aware reading"]
+    assert sum("Generated together in one DeepSeek request" in c.value for c in at.caption) == 1
+    assert [e.label for e in at.expander if e.label == "Generation details"] == ["Generation details"]
+    assert _draft_shown(block_for(at, "reader_replies_pick")) == (["Literal reading"], bodies[0])
+    draft_columns = [col for col in at.columns if _titles(col)]
+    assert [_titles(col) for col in draft_columns] == [["Literal reading"], ["Context-aware reading"]]
+
     find(at, "radio", key="reader_replies_pick").set_value(1).run()
-    assert "Context-aware reading" in _text(at) and "Literal reading" not in _text(at)
-    # survives a layout round trip (session preference, not a URL parameter)
+    assert _draft_shown(block_for(at, "reader_replies_pick")) == (["Context-aware reading"], bodies[1])
+    # the chosen draft survives a layout round trip (session state, not a URL parameter)
     find(at, "button", key="reader_view_switch").click().run()
     find(at, "button", key="classic_view_switch").click().run()
-    assert find(at, "radio", key="reader_replies_layout").value == "one"
     assert find(at, "radio", key="reader_replies_pick").value == 1
-    assert "replies_layout" not in " ".join(at.query_params.keys())
+    assert _draft_shown(block_for(at, "reader_replies_pick")) == (["Context-aware reading"], bodies[1])
+    assert "replies_pick" not in " ".join(at.query_params.keys())
+
+
+def test_casebook_thread_so_far_is_its_own_block_right_before_the_compare_button(monkeypatch, strict_network):
+    """The narrow layout moves the thread-so-far below the Compare replies
+    button with a CSS ``order`` on the block that holds it (``ui/styles.py``);
+    the render order stays the one the desktop shows, and the history sits in
+    a block of its own directly before the button."""
+    at = _app(monkeypatch).run()
+    notes = direct(block_for(at, "reader_compare_replies_top"))
+    i = next(i for i, n in enumerate(notes) if getattr(n, "key", None) == "reader_compare_replies_top")
+    assert notes[i].type == "button"
+    holder = notes[i - 1]
+    assert holder.type == "flex_container" and len(holder.children) == 1
+    (expander,) = direct(holder)
+    assert expander.type == "expander" and expander.label == "Earlier in this thread (3 of 4 emails)"
+    before = notes[:i - 1]
+    assert "Open email 2" in [b.label for b in before if b.type == "button"]  # the paired wording stays above
+    assert not any(n.type == "expander" for n in before)
 
 
 def test_detail_and_methods_pages(monkeypatch, strict_network):

@@ -8,9 +8,9 @@ personal (pasted text, drafts) ever reaches the URL.
 
 Canonical values are plain ``st.session_state`` entries (``nav_*``). Widgets
 are only views onto them: every widget gets an explicit, layout-specific key
-and is re-initialised from the canonical value whenever the two disagree
-(:func:`synced`), so a key that was unmounted with the other layout can never
-become the sole source of truth.
+and is put back on the canonical value before every render (:func:`synced`),
+so a key that was unmounted with the other layout can never become the sole
+source of truth.
 """
 
 from __future__ import annotations
@@ -279,17 +279,22 @@ def _map_reader_page_to_classic(page: str) -> None:
 
 
 def synced(key: str, value) -> None:
-    """Drop a stale widget copy so the widget re-initialises from ``value``.
+    """Write ``value`` into the widget's own copy before the widget is created.
 
     Call immediately before creating the widget with ``key=key`` and its
     default built from ``value``. After the user edits the widget, its
     ``on_change`` callback writes the canonical value, so the two agree; when
     a button or the other layout changed the canonical value instead, this
-    removes the old widget copy rather than letting it override the default.
+    makes the widget open on it. It is written every run, not only when the
+    two disagree: a keyed widget keeps its id across runs and the browser
+    keeps the value it last *showed* for that id (for the email strip, the
+    formatted label of the case it was built for). When the server merely
+    re-creates the widget, the browser goes on showing that value — the old
+    page highlighted after "Compare replies →", nothing checked after a case
+    change — and sends it back on the next touch, which ran the old value's
+    callback over the new position.
     """
-    stored = st.session_state.get(key)
-    if stored is not None and stored != value:
-        st.session_state.pop(key, None)
+    st.session_state[key] = value
 
 
 def go_to_reader_page(page: str) -> Callable[[], None]:

@@ -326,7 +326,11 @@ def _render_notes(
     by_position: dict[int, dict[str, Any]],
 ) -> None:
     """Beside the email: the earlier wording the author paired with a
-    highlighted span, the reply gap, and the thread so far."""
+    highlighted span, the reply gap, the thread so far, then the way in to
+    the replies. On a narrow screen the columns stack and the thread-so-far
+    moves below the button (``ui/styles.py``), so the order there reads:
+    key wording, earlier wording, Compare replies, the rest of the thread,
+    then the full analysis."""
     paired = [h for h in highlights if h.contrast]
     if paired:
         st.markdown("**Earlier wording in this thread**")
@@ -363,7 +367,9 @@ def _render_notes(
         )
 
     if pos > 1:
-        with st.expander(f"Earlier in this thread ({pos - 1} of {len(messages)} emails)"):
+        label = f"Earlier in this thread ({pos - 1} of {len(messages)} emails)"
+        # keyed so the narrow layout can move it below the button (ui/styles.py)
+        with st.container(key="sm-casebook-history"), st.expander(label):
             for p in range(1, pos):
                 m = messages[p - 1]
                 tone = tone_of(by_position, p)
