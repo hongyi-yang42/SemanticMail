@@ -3,10 +3,10 @@
 Only what native Streamlit widgets cannot express: page padding, literal
 wrapped email text, highlight marks, left-aligned button text for the inbox
 list, the minimum column widths that let a keyed column row wrap on narrow
-screens, and the two width-dependent rules that wrapping alone cannot
-express (which Replies layout is shown, where the Casebook's thread-so-far
-sits). Everything else uses theme variables and native containers so
-light/dark and narrow layouts keep working.
+screens, and the width-dependent rules that wrapping alone cannot express
+(which Replies blocks show, where the Casebook's thread-so-far sits).
+Everything else uses theme variables and native containers so light/dark and
+narrow layouts keep working.
 """
 
 import streamlit as st
@@ -117,16 +117,27 @@ def inject_styles() -> None:
 
         /* Narrow screens (below 47rem = 752px, where the Casebook's 24rem +
            18rem columns plus gap and page padding stop fitting side by side).
-           The Replies page renders both layouts and hides the one that does
-           not apply: display:none leaves no blank space and keeps the hidden
-           widgets out of the Tab order. The Casebook's notes column has
-           stacked under the email; its thread-so-far (sm-casebook-history, a
-           block Streamlit wraps in a layout wrapper, and the wrapper is the
-           flex item) moves below the Compare replies button so the order
-           reads: key wording, earlier wording, Compare replies, the rest of
-           the thread, then the full analysis. */
+           The Replies page renders every block and hides the ones that do not
+           apply: display:none keeps the hidden widgets out of the Tab order.
+           Narrow: the wide-screen layout choice and the two side-by-side
+           drafts go, the switcher with the chosen draft stays — one tap,
+           nothing to pick first. Streamlit wraps each keyed block of the main
+           area in a layout wrapper, and an empty wrapper still counts as a
+           flex child (a gap of blank space on each side), so the wrapper is
+           hidden with the block; the :has() rules sit apart from the plain
+           ones so a browser without :has() loses only the gap, not the hiding.
+           The Casebook's notes column has stacked under the email; its
+           thread-so-far (sm-casebook-history, wrapped the same way, and the
+           wrapper is the flex item) moves below the Compare replies button so
+           the order reads: key wording, earlier wording, Compare replies, the
+           rest of the thread, then the full analysis. */
         @media (max-width: 751.98px) {
+            .st-key-sm-replies-layout,
             .st-key-sm-replies-wide {
+                display: none;
+            }
+            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-layout),
+            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-wide) {
                 display: none;
             }
             .st-key-sm-casebook [data-testid="stLayoutWrapper"]:has(> .st-key-sm-casebook-history) {
@@ -137,8 +148,47 @@ def inject_styles() -> None:
             .st-key-sm-replies-narrow {
                 display: none;
             }
+            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-narrow) {
+                display: none;
+            }
+        }
+
+        /* Holds only the <style> of replies_one_at_a_time_css(); the sheet
+           applies from inside a hidden element. */
+        .st-key-sm-replies-override {
+            display: none;
+        }
+        [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-override) {
+            display: none;
         }
         </style>
         """,
         unsafe_allow_html=True,
     )
+
+
+def replies_one_at_a_time_css() -> str:
+    """The Replies page's extra rule when the reader picks "One at a time" on a
+    wide screen: the switcher with the chosen draft takes the place of the two
+    side-by-side drafts. Rendered on that page after the global sheet, so it
+    wins at equal specificity. A narrow screen needs no override — it shows
+    the switcher whatever the choice says."""
+    return """
+        <style>
+        /* Replies, "One at a time" on a wide screen */
+        @media (min-width: 752px) {
+            .st-key-sm-replies-wide {
+                display: none;
+            }
+            .st-key-sm-replies-narrow {
+                display: flex;
+            }
+            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-wide) {
+                display: none;
+            }
+            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-narrow) {
+                display: flex;
+            }
+        }
+        </style>
+        """

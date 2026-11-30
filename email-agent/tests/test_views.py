@@ -372,19 +372,30 @@ def _titles(block) -> list[str]:
     return [n.value[len("#### "):] for n in block if n.type == "markdown" and n.value.startswith("#### ")]
 
 
+def _override_sheets(at) -> list[str]:
+    """The page-local <style> blocks of the "One at a time" override (the global
+    sheet never carries its comment)."""
+    return [m.value for m in at.markdown if "<style>" in m.value and '"One at a time" on a wide screen' in m.value]
+
+
 def test_replies_narrow_switcher_shows_the_chosen_draft_under_its_title(monkeypatch, strict_network):
-    """The screen width picks the layout (``ui/styles.py``); both are rendered
-    from one resolution, so AppTest sees both. The narrow one holds the
-    switcher and only the chosen draft, under its own title; the wide one both
-    drafts side by side. No layout toggle comes before the switcher, and the
-    generation conditions are stated once."""
+    """The screen width picks what shows (``ui/styles.py``); everything is
+    rendered from one resolution, so AppTest sees all of it. The wide-screen
+    layout choice sits alone in its block (a narrow screen hides it); the
+    narrow block holds the switcher and only the chosen draft, under its own
+    title; the wide block both drafts side by side. "One at a time" adds the
+    override that shows the narrow block on a wide screen. The generation
+    conditions are stated once."""
     resolved = resolve_draft(THREAD_A, cached_text)
     parsed = parse_draft_result(cached_text(resolved.request))
     bodies = [_draft_text(parsed["naive_draft"]), _draft_text(parsed["smart_draft"])]
 
     at = _app(monkeypatch).run()
     find(at, "radio", key="reader_page").set_value("replies").run()
-    assert not any(r.key == "reader_replies_layout" for r in at.radio)
+    layout = find(at, "radio", key="reader_replies_layout")
+    assert layout.options == ["Both drafts", "One at a time"] and layout.value == "both"
+    assert [n.type for n in direct(block_for(at, "reader_replies_layout"))] == ["radio"]
+    assert _override_sheets(at) == []
     pick = find(at, "radio", key="reader_replies_pick")
     assert pick.options == ["Literal reading", "Context-aware reading"]
     assert sum("Generated together in one DeepSeek request" in c.value for c in at.caption) == 1
@@ -395,12 +406,25 @@ def test_replies_narrow_switcher_shows_the_chosen_draft_under_its_title(monkeypa
 
     find(at, "radio", key="reader_replies_pick").set_value(1).run()
     assert _draft_shown(block_for(at, "reader_replies_pick")) == (["Context-aware reading"], bodies[1])
-    # the chosen draft survives a layout round trip (session state, not a URL parameter)
+
+    # "One at a time" on a wide screen: the override swaps the two blocks, the chosen draft is kept
+    find(at, "radio", key="reader_replies_layout").set_value("one").run()
+    (sheet,) = _override_sheets(at)
+    assert "@media (min-width: 752px)" in sheet and ".st-key-sm-replies-wide" in sheet and ".st-key-sm-replies-narrow" in sheet
+    assert 'stLayoutWrapper"]:has(> .st-key-sm-replies-wide)' in sheet  # the wrapper goes with the block, or it leaves a gap
+    assert find(at, "radio", key="reader_replies_layout").value == "one"
+    assert _draft_shown(block_for(at, "reader_replies_pick")) == (["Context-aware reading"], bodies[1])
+
+    # both choices survive a layout round trip (session state, not URL parameters)
     find(at, "button", key="reader_view_switch").click().run()
     find(at, "button", key="classic_view_switch").click().run()
+    assert find(at, "radio", key="reader_replies_layout").value == "one"
     assert find(at, "radio", key="reader_replies_pick").value == 1
     assert _draft_shown(block_for(at, "reader_replies_pick")) == (["Context-aware reading"], bodies[1])
-    assert "replies_pick" not in " ".join(at.query_params.keys())
+    assert not {"replies_layout", "replies_pick"} & set(at.query_params.keys())
+
+    find(at, "radio", key="reader_replies_layout").set_value("both").run()
+    assert _override_sheets(at) == []
 
 
 def test_casebook_thread_so_far_is_its_own_block_right_before_the_compare_button(monkeypatch, strict_network):

@@ -91,10 +91,12 @@ apart; below 752px the notes stack under the email and the thread-so-far
 moves below the button), Replies (`reader_replies.py` — one line on how the
 drafts were generated with the full conditions behind "Generation details";
 the two drafts from one request at the same level, tier read through
-`resolve_draft`; the screen width picks the layout: both drafts side by side
+`resolve_draft`; the screen width picks what shows: both drafts side by side
 when wide, a Literal / Context-aware switcher and the chosen draft when
-narrow, both rendered from one resolution and the inapplicable one hidden by
-a media query in `ui/styles.py`; the GPT-OSS baseline only when cached),
+narrow — all blocks rendered from one resolution and the inapplicable ones
+hidden by media queries in `ui/styles.py`; on a wide screen the reader's
+"Both drafts / One at a time" choice (hidden when narrow) can bring the
+switcher there too; the GPT-OSS baseline only when cached),
 Thread detail (overview modules + reply strategies, reusing the
 Classic renderers), Data & methods (ablation for the case + the Real Data
 Dashboard), Enron inbox (`reader_inbox.py` — search by subject, risk filter,

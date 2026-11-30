@@ -18,18 +18,32 @@ from ui.draft_tab import (
     _generate_comparison,
     parse_draft_result,
 )
+from ui.styles import replies_one_at_a_time_css
 from ui.view_state import READER_CASE, go_to_reader_page, synced
 
 TIER_LABELS = {
     "pic_conditioned": "PIC-conditioned",
     "signal_list_only": "Signal-list only",
 }
+LAYOUT_BOTH = "both"
+LAYOUT_ONE = "one"
+LAYOUT_OPTIONS = (LAYOUT_BOTH, LAYOUT_ONE)
+LAYOUT_LABELS = {LAYOUT_BOTH: "Both drafts", LAYOUT_ONE: "One at a time"}
 DRAFT_TITLES = ("Literal reading", "Context-aware reading")
 
 
 # ---------------------------------------------------------------------------
-# Narrow-screen switcher (session only — which of the two drafts is open)
+# Session-only preferences: the wide-screen layout choice and which of the two
+# drafts the switcher has open (neither is a reading position)
 # ---------------------------------------------------------------------------
+
+
+def _layout() -> str:
+    return st.session_state.get("nav_replies_layout", LAYOUT_BOTH)
+
+
+def _write_layout() -> None:
+    st.session_state["nav_replies_layout"] = st.session_state["reader_replies_layout"]
 
 
 def _write_pick() -> None:
@@ -124,11 +138,25 @@ def render_reader_replies(thread_data: dict) -> None:
                 (DRAFT_TITLES[0], draft_result["naive_draft"], "Signals it ignores"),
                 (DRAFT_TITLES[1], draft_result["smart_draft"], "Signals it addresses"),
             )
-            # The screen width picks the layout (ui/styles.py): both drafts
-            # side by side when wide, a switcher and the chosen draft when
-            # narrow. Both are rendered from this one resolution and the
-            # inapplicable one is display:none — no blank space, not in the
-            # Tab order — so there is no layout toggle to operate first.
+            # The screen width picks what shows (ui/styles.py). Wide: the
+            # layout choice and both drafts side by side — or, if the reader
+            # picks "One at a time", the switcher and the chosen draft (the
+            # override below). Narrow: nothing to choose first; the switcher
+            # and the chosen draft. Every block is rendered from this one
+            # resolution and the ones that do not apply are display:none —
+            # no blank space, not in the Tab order.
+            synced("reader_replies_layout", _layout())
+            with st.container(key="sm-replies-layout"):
+                st.radio(
+                    "Draft layout",
+                    LAYOUT_OPTIONS,
+                    index=LAYOUT_OPTIONS.index(_layout()),
+                    format_func=lambda o: LAYOUT_LABELS[o],
+                    horizontal=True,
+                    key="reader_replies_layout",
+                    on_change=_write_layout,
+                    help="Both drafts side by side, or one at a time. A narrow screen shows one at a time by itself.",
+                )
             with st.container(key="sm-replies-wide"):
                 cols = st.columns(2)
                 for col, (title, draft, heading) in zip(cols, drafts):
@@ -151,6 +179,9 @@ def render_reader_replies(thread_data: dict) -> None:
                 )
                 title, draft, heading = drafts[pick]
                 _render_draft(title, draft, heading)
+            if _layout() == LAYOUT_ONE:
+                with st.container(key="sm-replies-override"):  # holds nothing but a <style>; hidden by ui/styles.py
+                    st.markdown(replies_one_at_a_time_css(), unsafe_allow_html=True)
     else:
         st.info("The two-draft comparison is not precomputed for this scenario.")
 
