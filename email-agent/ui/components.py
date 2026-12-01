@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
 from typing import Any, Callable, Optional, TypeVar
 
 import streamlit as st
@@ -72,6 +73,41 @@ def escape(value: Any) -> str:
     """HTML-escape any value before it goes into an ``unsafe_allow_html``
     string. Model output and email text are untrusted markup."""
     return html.escape(str(value), quote=True)
+
+
+_MD_SPECIALS = re.compile(r"([\\`*_\[\]<>~])")
+
+
+def md_escape(value: Any) -> str:
+    """Escape Markdown syntax for text that goes into a label Streamlit renders
+    as Markdown (button labels): email text stays literal, never bold, a link
+    or a list."""
+    return _MD_SPECIALS.sub(r"\\\1", str(value if value is not None else ""))
+
+
+# ---------------------------------------------------------------------------
+# Kind of material — the one place the three sources are told apart
+# ---------------------------------------------------------------------------
+
+#: Which kind of material a block shows. ``source`` is the email as sent,
+#: ``model`` the precomputed analysis or drafts, ``author`` the notes written
+#: with the dataset, ``checked`` a note verified against the emails by hand.
+KIND_LABELS = {
+    "source": "Original email",
+    "model": "Model interpretation",
+    "author": "Author notes",
+    "checked": "Verified note",
+}
+
+
+def kind_label(kind: str, detail: str = "") -> str:
+    """The label above a block, saying which kind of material follows; ``detail``
+    narrows it ("email 4", "not model output", "checked against emails 1–5").
+    Rendered with ``unsafe_allow_html``; styled by ``ui/styles.py``."""
+    text = KIND_LABELS.get(kind, kind)
+    if detail:
+        text = f"{text} · {detail}"
+    return f'<div class="sm-kind sm-kind-{escape(kind)}">{escape(text)}</div>'
 
 
 def risk_label(level: Any) -> str:

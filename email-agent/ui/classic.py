@@ -106,8 +106,7 @@ def _render_scenario_explorer() -> None:
     expected = label_for_case(current_case())
     synced("classic_scenario", expected)
     selected_label = st.sidebar.selectbox(
-        "Scenario", options, index=options.index(expected),
-        key="classic_scenario", on_change=_write_case,
+        "Scenario", options, key="classic_scenario", on_change=_write_case,
     )
 
     if allows_paste() and selected_label == PASTE_OPTION:
@@ -116,7 +115,6 @@ def _render_scenario_explorer() -> None:
         raw_email = st.sidebar.text_area(
             "Paste raw email (with headers)",
             height=220,
-            value=pasted,
             key="classic_paste_input",
             on_change=_write_paste,
             help=(
@@ -149,7 +147,6 @@ def _render_scenario_explorer() -> None:
     section = st.radio(
         "Section",
         SECTION_OPTIONS,
-        index=SECTION_OPTIONS.index(expected_section),
         format_func=lambda s: SECTION_LABELS[s],
         horizontal=True,
         label_visibility="collapsed",
@@ -183,7 +180,6 @@ def render_classic(view: str) -> None:
     app_mode = st.sidebar.radio(
         "Mode",
         MODE_OPTIONS,
-        index=MODE_OPTIONS.index(expected_mode),
         format_func=lambda m: MODE_LABELS[m],
         label_visibility="collapsed",
         key="classic_mode",

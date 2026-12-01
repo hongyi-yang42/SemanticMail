@@ -25,7 +25,7 @@ from llm.cache import (
     cached_call_llm,
     peek_cached,
 )
-from tests.conftest import find
+from tests.conftest import click_nav, find
 
 SYS = "sys"
 USR = "usr"
@@ -215,12 +215,14 @@ def test_app_default_load_is_reader_casebook_from_real_cache(monkeypatch, mock_n
     demo's landing page."""
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
 
-    assert find(at, "radio", key="reader_page").value == "case"
-    assert find(at, "radio", key="reader_email").value == 4
+    assert at.session_state["nav_reader_page"] == "case"
+    assert at.session_state["nav_email"] == 0  # the case's last email (0 = last)
     assert find(at, "button", key="reader_view_switch").label == "Use classic view"
     assert not any(k == "classic_section" for k in (r.key for r in at.radio))  # only one layout renders
+    assert not any(k.startswith("reader_nav_") is False and k.startswith("classic_") for k in (b.key or "" for b in at.button))
 
     text = _all_text(at)
+    assert "Original email · 4 of 4" in text
     assert "Model interpretation" in text
     assert "I will review when I get a chance" in text
     assert "Sure, happy to help!" in text
@@ -310,11 +312,11 @@ def test_public_demo_cache_miss_states_not_precomputed(tmp_cache_dir, mock_netwo
     # Same in the Reader: the email still shows, the reading is stated as absent.
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
     for value in ("case", "replies", "detail", "methods"):
-        find(at, "radio", key="reader_page").set_value(value).run()
+        click_nav(at, value)
         _no_generate(at)
         text = _all_text(at).lower()
         assert "precomputed" in text, value
-    find(at, "radio", key="reader_page").set_value("case").run()
+    click_nav(at, "case")
     text = _all_text(at)
     assert "I will review when I get a chance" in text  # the email itself needs no cache
     assert mock_network["deepseek"] == 0

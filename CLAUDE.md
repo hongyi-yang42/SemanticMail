@@ -71,8 +71,14 @@ the shared top row (`ui/topbar.py`). The layout is the only thing in the URL:
 `?view=classic`. Everything that makes up the reading position — case, page,
 selected email, Enron selection, pasted text, search text — lives in
 `st.session_state` under `nav_*` keys (`ui/view_state.py`), never in the URL.
-Widgets carry layout-specific keys (`reader_*` / `classic_*`) and are views
-onto that state: each one is created after `synced(key, canonical_value)`,
+The Reader's page navigation is a row of native buttons (`reader_nav_<page>`;
+the open page `type="secondary"`, the others `tertiary`; the row wraps below
+its natural width) — not `st.segmented_control`, which AppTest on the pinned
+Streamlit 1.44 cannot serialize for a single-select group (its
+`ButtonGroup._widget_state` iterates the value as a list), so any test run
+after the first click would raise. Widgets carry layout-specific keys
+(`reader_*` / `classic_*`) and are views onto that state: each one is created
+after `synced(key, canonical_value)`,
 which writes the canonical value into the widget's own copy on every run (a
 keyed widget keeps its id across runs, and the browser keeps showing — and
 resending — the value it last showed for that id if the server merely
@@ -80,23 +86,47 @@ re-creates the widget), so a key unmounted with the other layout can never
 override the canonical value. A refresh restores the layout from the URL; a
 new tab is a new session and starts on case A.
 
-Reader pages: Casebook (`reader_casebook.py` — the thread subject is the page
-title, the case label an eyebrow; the selected email with every span the stored
-analysis or the author's signal list quotes *and* that occurs verbatim in that
-email marked in the text (author-listed pairs get the full mark, model-only
-quotes a dotted underline), the paired earlier wording, the reply gap computed
-from the dates, the primary "Compare replies →" button, then the stored
-analysis of that email under "Model interpretation"; author notes collapsed
-apart; below 752px the notes stack under the email and the thread-so-far
-moves below the button), Replies (`reader_replies.py` — one line on how the
-drafts were generated with the full conditions behind "Generation details";
-the two drafts from one request at the same level, tier read through
-`resolve_draft`; the screen width picks what shows: both drafts side by side
-when wide, a Literal / Context-aware switcher and the chosen draft when
-narrow — all blocks rendered from one resolution and the inapplicable ones
-hidden by media queries in `ui/styles.py`; on a wide screen the reader's
-"Both drafts / One at a time" choice (hidden when narrow) can bring the
-switcher there too; the GPT-OSS baseline only when cached),
+Reader pages: Casebook (`reader_casebook.py` — titled by the thread's
+subject, reply prefixes dropped, or by the case label when the case carries
+more than one subject (Thread M), the open email's subject then sitting above
+the email; the selected email as From / To / CC / Date rows — CC only when
+present, with what changed in the audience since the previous email derived
+from the two headers alone (`header_notes`: "added since email 2", "sent
+email 3", "was CC on email 3"), full addresses in an "Addresses" popover —
+and every span the stored analysis or the author's signal list quotes *and*
+that occurs verbatim in that email marked in the text (author-listed pairs
+get the full mark, model-only quotes a dotted underline); beside it, the
+paired earlier wording, how this email stands to the one before it
+(`relation_text`: a different subject is "New subject · sent … after email
+N, which it does not answer", never a reply), the response times computed
+from the dates (`timing_lines`: request → first reply, follow-up → reply,
+per subject; 0 days shown as 0, a missing date as unknown; each line opens
+the email the wait started from), the primary button naming the email the
+drafts answer ("Compare replies to email 5 →" when the reader is on an
+earlier one), then the whole thread as rows with the open one marked — the
+rows are also how the reader moves between emails; below, the stored reading
+of that email brief first (risk, tone, what it says, what it may mean, the
+signals quoting back to the marks) with the full analysis, the thread-level
+read and the author notes behind expanders. Every block carries a kind label
+from `components.kind_label` — original email / model interpretation /
+author notes / verified note — so the three sources are told apart; below
+752px the notes stack under the email in the same order), Replies
+(`reader_replies.py` — the email the drafts answer (`reply_target`: the
+last one, the draft prompt's convention) named with number, subject, sender
+and a verbatim line of it, "View email N" opening it in the Casebook and
+"Back to the email" returning to the email the reader was on; one line on
+how the drafts were generated with the full conditions behind "Generation
+details"; the two drafts from one request at the same level, tier read
+through `resolve_draft`; a draft checked by hand carries a `VERIFIED_NOTES`
+entry — the claims marked in the draft and listed with the original wording
+they were checked against, only while they occur verbatim in the cached
+text; the screen width picks what shows: both drafts side by side when wide,
+a Literal / Context-aware switcher and the chosen draft when narrow — all
+blocks rendered from one resolution and the inapplicable ones hidden by
+media queries in `ui/styles.py`; on a wide screen the reader's "Both drafts
+/ One at a time" choice (hidden when narrow) can bring the switcher there
+too; the GPT-OSS baseline, the full analysis of the target email and the
+author notes behind expanders, the baseline only when cached),
 Thread detail (overview modules + reply strategies, reusing the
 Classic renderers), Data & methods (ablation for the case + the Real Data
 Dashboard), Enron inbox (`reader_inbox.py` — search by subject, risk filter,
@@ -191,13 +221,19 @@ email analysis.
 - `test_views.py` — the `?view=` rules, switch buttons touching only that
   parameter, the reading position travelling across layouts (case O → Replies
   → Classic Reply Comparison → Reader; A opens on the professor's email),
-  verbatim/data-driven highlights and the computed reply gap, generation
-  conditions per cached tier and the optional baseline, Enron row → original
+  verbatim/data-driven highlights, the computed relation and timing lines
+  (Thread M's 1 / 8 / 2 days, "New subject" for email 3), the CC rows and
+  header notes (Thread G), the reply target ("Compare replies to email 5",
+  "View email 5", "Back to the email" restoring the reading position), the
+  verified notes (only where the claim is verbatim in the cached draft),
+  generation conditions per cached tier and the optional baseline, Enron row → original
   index under every sort (the marker follows the email through a re-sort), the
   three integrity states, the shared
   triage fallback (#365), the replay-window handling, and the local_dev paste
   flow. AppTest elements must be re-fetched after every `.run()`; `find(at,
-  kind, key=...)` in `conftest.py` does that by widget key.
+  kind, key=...)` in `conftest.py` does that by widget key, and
+  `click_nav` / `click_methods_tab` / `open_email` open a page, a Data &
+  methods sub-page or an email the way a reader does.
 
 ```
 cd email-agent

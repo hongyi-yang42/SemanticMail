@@ -23,7 +23,7 @@ from prompts.requests import (
     resolve_draft,
     strategies_request,
 )
-from tests.conftest import find
+from tests.conftest import click_nav, find
 from warm_cache import (
     MANDATORY_MODULES,
     OPTIONAL_MODULES,
@@ -151,14 +151,14 @@ def test_every_scenario_every_reader_page_renders_from_cache(monkeypatch, strict
     at = _app(monkeypatch).run()
     find(at, "selectbox", key="reader_case").select(label).run()
     for page in ("case", "replies", "detail", "methods"):
-        find(at, "radio", key="reader_page").set_value(page).run()
+        click_nav(at, page)
         _assert_clean(at, f"{label}/{page}")
         assert find(at, "selectbox", key="reader_case").value == label, f"{label}/{page}: case changed"
 
 
 def test_reader_inbox_renders_from_local_data_without_network(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
-    find(at, "radio", key="reader_page").set_value("inbox").run()
+    click_nav(at, "inbox")
     _assert_clean(at, "inbox")
     find(at, "text_input", key="reader_inbox_q").set_value("Negative CTC").run()
     captions = " ".join(c.value or "" for c in at.caption)

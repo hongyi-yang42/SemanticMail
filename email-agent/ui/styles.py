@@ -55,11 +55,35 @@ def inject_styles() -> None:
             font-size: 0.85em;
             line-height: 1.5;
         }
+        .sm-email-meta div {
+            line-height: 1.5;
+        }
         .sm-email-meta-key {
             display: inline-block;
             min-width: 3.6em;
             opacity: 0.65;
         }
+        /* What changed in the audience since the previous email (header notes) */
+        .sm-email-meta-note {
+            opacity: 0.7;
+        }
+
+        /* Which kind of material a block is: the email as sent, the model's
+           reading, the author's notes, a note verified against the emails.
+           A small label with a coloured bar — text always says which. */
+        .sm-kind {
+            font-size: 0.8em;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            line-height: 1.4;
+            padding-left: 0.5em;
+            border-left: 3px solid transparent;
+            margin: 0 0 0.3rem 0;
+        }
+        .sm-kind-source { border-color: transparent; opacity: 0.75; }
+        .sm-kind-model { border-color: var(--primary-color); }
+        .sm-kind-author { border-color: rgba(255, 213, 79, 0.8); }
+        .sm-kind-checked { border-color: #2e9e5b; }
 
         /* Wording that can be located in the original email: quotes from the
            model's analysis and from the author's signal list, in the body and
@@ -88,13 +112,21 @@ def inject_styles() -> None:
             margin: 0.15rem 0 0.4rem 0;
         }
 
-        /* Inbox Simulator: email-list rows read left-to-right. Streamlit does
-           not nest widgets inside markdown HTML, so the rule is scoped to the
-           keyed list container (`st.container(key="sm-inbox-list")`); it only
-           changes alignment, never visibility or size. */
-        .st-key-sm-inbox-list .stButton > button {
+        /* Row lists — the Enron results, the Casebook's thread list and timing
+           lines — read left-to-right. Streamlit does not nest widgets inside
+           markdown HTML, so the rule is scoped to the keyed list containers;
+           it only changes alignment, never visibility or size. */
+        .st-key-sm-inbox-list .stButton > button,
+        .st-key-sm-thread-list button,
+        .st-key-sm-timing button {
             text-align: left !important;
             justify-content: flex-start !important;
+        }
+        /* The rows are a list: the space between them is the list's, not a
+           paragraph gap. */
+        .st-key-sm-thread-list [data-testid="stElementContainer"],
+        .st-key-sm-timing [data-testid="stElementContainer"] {
+            margin-top: -0.4rem;
         }
 
         /* Streamlit columns never stack. A keyed column row may declare a
@@ -129,6 +161,20 @@ def inject_styles() -> None:
         }
         .st-key-sm-replies-wide [data-testid="stColumn"] {
             min-width: 20rem;
+        }
+        /* Navigation rows (the Reader pages, the Data & methods sub-pages):
+           one button per column, each column only as wide as its button, so
+           the buttons pack from the left and the row wraps on a narrow
+           screen instead of squeezing five labels into one line. */
+        .st-key-sm-page-nav [data-testid="stColumn"],
+        .st-key-sm-methods-nav [data-testid="stColumn"] {
+            flex: 0 1 auto;
+            width: auto;
+            min-width: min-content;
+        }
+        .st-key-sm-page-nav button p,
+        .st-key-sm-methods-nav button p {
+            white-space: nowrap;
         }
 
         </style>
