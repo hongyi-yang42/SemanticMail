@@ -75,12 +75,29 @@ def _count_signals(per_email: Any) -> Optional[int]:
     return total
 
 
+def signal_composition(per_email: Any) -> Optional[tuple[int, int]]:
+    """``(gricean violations, indirect speech acts)`` across the thread;
+    ``None`` when the response carries no per-email list at all."""
+    if not isinstance(per_email, list):
+        return None
+    violations = acts = 0
+    for email in per_email:
+        if not isinstance(email, dict):
+            continue
+        pi = email.get("pragmatic_inference")
+        pi = pi if isinstance(pi, dict) else {}
+        violations += len(pi.get("gricean_violations") if isinstance(pi.get("gricean_violations"), list) else [])
+        acts += len(pi.get("indirect_speech_acts") if isinstance(pi.get("indirect_speech_acts"), list) else [])
+    return violations, acts
+
+
 def _extract(analysis: Optional[dict[str, Any]]) -> dict[str, Any]:
     """Fields shown in the comparison grid for one condition."""
     if not analysis:
         return {
             "risk": None,
             "signals": None,
+            "composition": None,
             "tones": [],
             "key_observation": None,
             "per_email": [],
@@ -125,6 +142,7 @@ def _extract(analysis: Optional[dict[str, Any]]) -> dict[str, Any]:
     return {
         "risk": risk,
         "signals": _count_signals(per_email),
+        "composition": signal_composition(per_email),
         "tones": tones,
         "key_observation": best_observation or None,
         "per_email": per_email,
@@ -163,7 +181,29 @@ def _divergence_summary(
 # ---------------------------------------------------------------------------
 
 
+def _render_per_email(per_email: list) -> None:
+    """Every email's entry of one condition, as the response lists them."""
+    for email in per_email:
+        if not isinstance(email, dict):
+            continue
+        pos = email.get("email_index", "?")
+        risk = str(email.get("risk_level") or UNKNOWN_LABEL)
+        st.markdown(f"**Email {escape(pos)} · {escape(email.get('from', 'Unknown'))}** · {escape(risk)}")
+        pi = email.get("pragmatic_inference")
+        pi = pi if isinstance(pi, dict) else {}
+        imp = str(pi.get("implicature") or "").strip()
+        if imp:
+            st.markdown(f"*Implicature:* {imp}")
+        for v in pi.get("gricean_violations") or []:
+            if isinstance(v, dict):
+                st.markdown(f"- {escape(str(v.get('maxim', '?')).capitalize())}: {v.get('description', '')}")
+            else:
+                st.markdown(f"- {v}")
+        st.markdown("")
+
+
 def _render_condition(label: str, note: str, raw: Optional[str], analysis: Optional[dict[str, Any]], ext: dict[str, Any]) -> None:
+    """One condition as a card — the Classic layout's presentation."""
     with st.container(border=True):
         st.markdown(f"**{escape(label)}**")
         st.caption(note)
@@ -200,23 +240,124 @@ def _render_condition(label: str, note: str, raw: Optional[str], analysis: Optio
 
         if ext["per_email"]:
             with st.expander("Per-email detail"):
-                for email in ext["per_email"]:
-                    if not isinstance(email, dict):
-                        continue
-                    pos = email.get("email_index", "?")
-                    risk = str(email.get("risk_level") or UNKNOWN_LABEL)
-                    st.markdown(f"**Email {escape(pos)} · {escape(email.get('from', 'Unknown'))}** · {escape(risk)}")
-                    pi = email.get("pragmatic_inference")
-                    pi = pi if isinstance(pi, dict) else {}
-                    imp = str(pi.get("implicature") or "").strip()
-                    if imp:
-                        st.markdown(f"*Implicature:* {imp}")
-                    for v in pi.get("gricean_violations") or []:
-                        if isinstance(v, dict):
-                            st.markdown(f"- {escape(str(v.get('maxim', '?')).capitalize())}: {v.get('description', '')}")
-                        else:
-                            st.markdown(f"- {v}")
-                    st.markdown("")
+                _render_per_email(ext["per_email"])
+
+
+def observation_sentence(extracts: dict[str, dict[str, Any]], labels: dict[str, str]) -> str:
+    """One sentence on what the loaded runs returned: whether the tone
+    sequences agree, the risk labels, the signal counts. Descriptive only —
+    one run per condition says nothing about quality or cause."""
+    loaded = [(labels.get(key, key), ext) for key, ext in extracts.items() if ext["risk"] or ext["tones"] or ext["signals"] is not None]
+    if not loaded:
+        return ""
+    parts: list[str] = []
+    tone_sets = {tuple(ext["tones"]) for _, ext in loaded if ext["tones"]}
+    if len(tone_sets) > 1:
+        parts.append("The tone sequences differ between conditions")
+    elif len(tone_sets) == 1:
+        parts.append("All loaded conditions return the same tone sequence")
+    risks = [(label, ext["risk"]) for label, ext in loaded if ext["risk"]]
+    if risks:
+        if len({r for _, r in risks}) == 1:
+            parts.append(f"the same overall risk ({escape(risks[0][1].upper())})")
+        else:
+            parts.append("different overall risk (" + ", ".join(f"{escape(label)} {escape(str(r).upper())}" for label, r in risks) + ")")
+    counts = [str(ext["signals"]) for _, ext in loaded if ext["signals"] is not None]
+    if counts:
+        parts.append("signal counts " + " / ".join(counts) + " in condition order (Gricean violations + indirect speech acts)")
+    return "; ".join(parts) + "."
+
+
+def _compare_table(raws: dict[str, Optional[str]], analyses: dict[str, Optional[dict[str, Any]]], extracts: dict[str, dict[str, Any]], labels: dict[str, str]) -> str:
+    """The same metric on the same row, one column per condition, so the eye
+    compares along a line. A missing result and a zero are said differently."""
+    order = list(labels)
+
+    def cell(value: str, key: str, cls: str = "") -> str:
+        """``data-label`` names the condition; a narrow screen shows it in front
+        of the value (``ui/styles.py``) instead of in a column heading."""
+        return f'<td class="{cls}" data-label="{escape(labels[key])}">{value}</td>'
+
+    def missing(key: str) -> Optional[str]:
+        if raws[key] is None:
+            return '<span class="sm-missing">Not precomputed</span>'
+        if analyses[key] is None:
+            return '<span class="sm-missing">Not valid JSON</span>'
+        return None
+
+    head = "<tr><th>Metric</th>" + "".join(f"<th>{escape(labels[k])}</th>" for k in order) + "</tr>"
+    rows = []
+
+    def row(title: str, render) -> None:
+        cells = []
+        for key in order:
+            gone = missing(key)
+            cells.append(cell(gone, key, "sm-cell-missing") if gone else cell(render(extracts[key]), key))
+        rows.append(f"<tr><th>{escape(title)}</th>" + "".join(cells) + "</tr>")
+
+    row("Overall risk", lambda e: risk_pill(e["risk"]) if e["risk"] else escape(UNKNOWN_LABEL))
+
+    def signals(e: dict[str, Any]) -> str:
+        if e["signals"] is None:
+            return escape(UNKNOWN_LABEL)
+        comp = e["composition"]
+        detail = f' <span class="sm-note">{comp[0]} violations + {comp[1]} acts</span>' if comp else ""
+        return f"<strong>{e['signals']}</strong>{detail}"
+
+    row("Pragmatic signals", signals)
+    row("Tone trajectory", lambda e: " → ".join(escape(t) for t in e["tones"]) if e["tones"] else escape(UNKNOWN_LABEL))
+    row("Key observation", lambda e: escape(e["key_observation"]) if e["key_observation"] else escape(UNKNOWN_LABEL))
+    return (
+        '<table class="sm-compare"><thead>' + head + "</thead><tbody>"
+        + "".join(rows) + "</tbody></table>"
+    )
+
+
+def render_ablation_table(thread_data: dict) -> None:
+    """The three-condition comparison as the Reader shows it: one sentence,
+    then an aligned table (metric per row, condition per column), then each
+    condition's per-email detail on demand. Classic keeps the cards
+    (:func:`render_ablation`)."""
+    pic = pic_request(thread_data)
+    requests = {"subtext": pic, "ablation_B_generic": None, "ablation_C_no_analysis": None}
+    b, c = ablation_requests(thread_data)
+    requests["ablation_B_generic"] = b
+    requests["ablation_C_no_analysis"] = c
+
+    raws: dict[str, Optional[str]] = {}
+    analyses: dict[str, Optional[dict[str, Any]]] = {}
+    extracts: dict[str, dict[str, Any]] = {}
+    for key, request in requests.items():
+        raw, analysis, _ = _load(request)
+        raws[key] = raw
+        analyses[key] = analysis
+        extracts[key] = _extract(analysis)
+
+    if all(raw is None for raw in raws.values()):
+        st.info("No ablation results are precomputed for this scenario.")
+        return
+
+    sentence = observation_sentence(extracts, CONDITION_LABELS)
+    if sentence:
+        st.markdown(sentence, unsafe_allow_html=True)
+    st.markdown(_compare_table(raws, analyses, extracts, CONDITION_LABELS), unsafe_allow_html=True)
+    st.caption(
+        "One precomputed run per condition at temperature 0.3, same JSON schema enforced. Signal counts are the "
+        "Gricean violations + indirect speech acts each response lists — a description of what each run returned, "
+        "not a measure of quality or of what the prompt caused."
+    )
+    st.markdown('<div class="sm-reading-note">What each condition was asked</div>', unsafe_allow_html=True)
+    for key in CONDITION_LABELS:
+        st.markdown(f"- **{escape(CONDITION_LABELS[key])}** — {escape(CONDITION_NOTES[key])}")
+
+    for key, label in CONDITION_LABELS.items():
+        gone = "Not precomputed for this scenario." if raws[key] is None else ("The precomputed response is not valid JSON." if analyses[key] is None else "")
+        with st.expander(f"Per-email detail · {label}" + (f" · {gone}" if gone else "")):
+            if gone:
+                if raws[key] is not None:
+                    st.code(raws[key], language="json")
+                continue
+            _render_per_email(extracts[key]["per_email"])
 
 
 def render_ablation(thread_data: dict) -> None:

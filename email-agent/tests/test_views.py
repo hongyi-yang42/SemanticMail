@@ -185,13 +185,15 @@ def test_data_and_methods_sub_pages_map_both_ways_from_what_is_open_now(monkeypa
     would fail every assertion here."""
     at = _app(monkeypatch).run()
     click_nav(at, "methods")
+    assert "Choose case" in [b.label for b in at.selectbox]  # the conditions are about the case
     click_methods_tab(at, "mailbox")
-    assert "Mailbox data" in _text(at) and "Dataset Overview" in _text(at)
+    assert "Mailbox data" in _text(at) and "How much of the mailbox needs a careful reply?" in _text(at)
+    assert "Choose case" not in [b.label for b in at.selectbox]  # the mailbox is the whole snapshot: no case header
 
     # Mailbox data → the dashboard, although Classic was last on the Scenario Explorer (its default)
     find(at, "button", key="reader_view_switch").click().run()
     assert find(at, "radio", key="classic_mode").value == "data"
-    assert "Dataset Overview" in _text(at)
+    assert "Dataset Overview" in _text(at)  # Classic keeps its own dashboard
     # Classic moves on to Ablation: back in the Reader it must be the conditions, not the mailbox tab left there
     find(at, "radio", key="classic_mode").set_value("scenario").run()
     find(at, "radio", key="classic_section").set_value("ablation").run()
@@ -611,16 +613,28 @@ def test_detail_and_methods_pages(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
     click_nav(at, "detail")
     text = _text(at)
-    assert "Thread overview" in text and "Reply strategies" in text and "At a glance" in text
+    assert "Thread detail" in text and "Reply strategies" in text and "At a glance" in text
+    assert "Deadlines the emails mention" in text and "February 15, 2026 — Write recommendation letter" in text and "as written in email 3" in text
+    assert "Thread overview" not in text
     find(at, "button", key="reader_detail_back").click().run()
     assert at.session_state["nav_reader_page"] == "case"
 
+    click_nav(at, "detail")
+    find(at, "button", key="reader_detail_compare").click().run()
+    assert at.session_state["nav_reader_page"] == "replies"
+
     click_nav(at, "methods")
     assert at.session_state["nav_methods_tab"] == "conditions"
-    assert "Three prompting conditions" in _text(at) and "A · Full PIC" in _text(at)
+    text = _text(at)
+    assert "Three prompting conditions" in text and "A · Full PIC" in text
+    assert '<table class="sm-compare">' in "".join(m.value for m in at.markdown)
     click_methods_tab(at, "mailbox")
     text = _text(at)
-    assert "Mailbox data" in text and "Dataset Overview" in text and "Contact Hall of Fame" in text
+    assert "Mailbox data" in text and "Most frequent contacts" in text and "How much of the mailbox needs a careful reply?" in text
+    assert "Dataset Overview" not in text and "Contact Hall of Fame" not in text
+    assert "401 emails" in text and "310 of 401" in text  # computed from the artifacts, denominators shown
+    assert not any(b.key in ("reader_methods_back", "reader_methods_replies", "reader_methods_detail") for b in at.button)
+    click_methods_tab(at, "conditions")
     find(at, "button", key="reader_methods_back").click().run()
     assert at.session_state["nav_reader_page"] == "case"
     # Classic's Ablation and Dashboard land on the corresponding Reader page and back
@@ -769,12 +783,13 @@ def test_filter_rows_search_risk_and_sort():
     assert [r["_idx"] for r in filter_rows(rows, "", RISK_ANY, SORT_SUBJECT)] == [0, 4, 1, 3, 2, 5]
 
 
-def test_row_label_names_the_open_email_and_its_original_index():
+def test_row_label_leads_with_the_subject_and_ends_with_the_original_index():
     row = {"Subject": "SCE Negative CTC Claim", "From": "Williams, Robert C.", "Risk": "caution", "Email": "#397"}
     assert row_label(row, "2001-10-17T20:30:59+00:00", False) == (
-        "SCE Negative CTC Claim  ·  Williams, Robert C.  ·  17 Oct 2001  ·  caution  ·  #397"
+        "**SCE Negative CTC Claim** · Williams, Robert C. · 17 Oct 2001 · caution · #397"
     )
-    assert row_label(row, "2001-10-17T20:30:59+00:00", True).startswith("▶ ")
+    marked = row_label({"Subject": "Re: x *y*", "From": "A", "Risk": "safe", "Email": "#1"}, "2001-10-10", True)
+    assert marked.startswith("▶ ") and "**Re: x \\*y\\***" in marked and marked.endswith("#1")  # email text never formats the row
     assert display_date("not a date") == "not a date"
     assert display_date("") == ""
     assert MAX_ROWS == 60
@@ -870,37 +885,51 @@ def test_real_snapshot_negative_ctc_and_triage_only_record():
 
 
 def test_reader_inbox_search_select_and_layout_round_trip(monkeypatch, strict_network):
+    emails, _, _ = load_inbox()
     at = _app(monkeypatch).run()
     click_nav(at, "inbox")
-    assert "401 emails, 31 Aug 2001 to 22 Oct 2001" in _text(at)
-    assert "Email #400" in _text(at)  # newest by default
-    assert "Showing the first 60 of 401" in _text(at)  # the unfiltered list is capped, a search is not
+    text = _text(at)
+    assert "401 emails · 31 Aug 2001 to 22 Oct 2001" in text
+    assert f"#### {emails[400]['subject']}" in [m.value for m in at.markdown]  # newest by default, titled by its subject
+    assert "#400 · " in text  # the internal index is a caption, not the title
+    assert "Showing the first 60 of 401" in text  # the unfiltered list is capped, a search is not
+    assert "Select a result" not in text
 
     find(at, "text_input", key="reader_inbox_q").set_value("Negative CTC").run()
     assert "4 of 401 emails matching" in _text(at)
     rows = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_inbox_row_")}
     assert sorted(rows) == [f"reader_inbox_row_{i}" for i in (331, 335, 395, 397)]
-    assert rows["reader_inbox_row_397"].endswith("#397") and rows["reader_inbox_row_331"].endswith("#331")
-    assert "Opened before this search" in _text(at)  # #400 is not among the four rows: stated, not silently swapped
+    assert rows["reader_inbox_row_397"].startswith("**SCE Negative CTC Claim**") and rows["reader_inbox_row_397"].endswith("#397")
+    assert rows["reader_inbox_row_331"].endswith("#331")
+    # #400 is not among the four rows: the detail gives way to a prompt, and the old detail is not shown
+    text = _text(at)
+    assert "Select a result to open it" in text and "Email #400 was open before this search and is not among the results" in text
+    assert "Message-ID" not in text and "Triage:" not in text
     assert not any(b.label.startswith("▶") for b in at.button)  # and no row pretends to be the open one
 
     # A row is opened by its button; the marker then follows that email through a re-sort.
     find(at, "button", key="reader_inbox_row_335").click().run()
-    assert "Email #335" in _text(at)
+    assert "#335 · Steffes, James D." in _text(at)
+    assert "#### RE: Negative CTC Issues" in [m.value for m in at.markdown]  # the subject is the detail title
     assert find(at, "button", key="reader_inbox_row_335").label.startswith("▶ ")
     find(at, "selectbox", key="reader_inbox_sort").set_value("oldest").run()
-    assert "Email #335" in _text(at)
+    assert "#335 · " in _text(at)
     assert find(at, "button", key="reader_inbox_row_335").label.startswith("▶ ")  # same email, new position
     assert not find(at, "button", key="reader_inbox_row_331").label.startswith("▶ ")
     find(at, "button", key="reader_inbox_row_331").click().run()
-    assert "Email #331" in _text(at) and "Triage: warning" in _text(at)
+    text = _text(at)
+    assert "#331 · " in text and "Triage: warning" in text and "retroactive determination" in text
 
     find(at, "selectbox", key="reader_inbox_sort").set_value("subject").run()
     find(at, "text_input", key="reader_inbox_q").set_value("zzz").run()
     assert "No email in the snapshot matches this search." in _text(at)
+    assert "Select a result to open it" in _text(at)  # the open email (#331) left the result set
     find(at, "button", key="reader_inbox_clear").click().run()
-    assert "401 of 401 emails" in _text(at)
+    text = _text(at)
+    assert "401 of 401 emails" in text
     assert find(at, "text_input", key="reader_inbox_q").value == ""
+    assert "#331 · " in text and "Triage: warning" in text  # the open position was kept; clearing the filter brings it back
+    assert "Select a result" not in text
 
     # The selection is shared with the Classic replay: #331 pulls the window back and says so.
     at.session_state["nav_inbox_idx"] = 331
@@ -911,8 +940,22 @@ def test_reader_inbox_search_select_and_layout_round_trip(monkeypatch, strict_ne
     assert at.session_state.filtered_state["inbox_cursor"] == 331
     find(at, "button", key="classic_view_switch").click().run()
     assert at.session_state["nav_reader_page"] == "inbox"
-    assert "Email #331" in _text(at)
-    assert "Triage: warning" in _text(at)
+    text = _text(at)
+    assert "#331 · " in text and "Triage: warning" in text
+
+
+def test_reader_inbox_search_that_removes_the_open_email_keeps_it_for_the_classic_replay(monkeypatch, strict_network):
+    """From the placeholder (open email not in the results) the Classic replay
+    opens on that email: the open position is shared, never replaced by a
+    result."""
+    at = _app(monkeypatch).run()
+    click_nav(at, "inbox")
+    find(at, "text_input", key="reader_inbox_q").set_value("Negative CTC").run()
+    assert "Select a result to open it" in _text(at)
+    find(at, "button", key="reader_inbox_classic").click().run()
+    assert find(at, "radio", key="classic_mode").value == "inbox"
+    assert at.session_state["nav_inbox_idx"] == 400
+    assert find(at, "button", key="email_400").label.startswith("▶")
 
 
 def test_reader_inbox_shows_triage_only_record_from_fallback(monkeypatch, strict_network):
@@ -921,14 +964,24 @@ def test_reader_inbox_shows_triage_only_record_from_fallback(monkeypatch, strict
     at.run()
     click_nav(at, "inbox")
     text = _text(at)
-    assert "Email #365" in text
+    assert "#365 · " in text  # inside the first 60 rows: shown like any other
+    assert "Select a result" not in text
     assert "Triage: safe" in text and "Deep analysis: not in the precomputed results" in text
     assert "none — triaged safe, no reply drafted by rule" in text
     assert "information_sharing" in text  # from triage_results.json, the only record for #365
     # and the same record drives the Classic reader header and its triage tab
-    find(at, "button", key="reader_view_switch").click().run()
+    find(at, "button", key="reader_inbox_classic").click().run()
     assert "RE: CA question on PX Credit" in _text(at)
     assert "information_sharing" in _text(at)
+
+    # An older email is in the unfiltered result set but beyond the 60 rows shown: still shown, with a note
+    at = _app(monkeypatch)
+    at.session_state["nav_inbox_idx"] = 100
+    at.run()
+    click_nav(at, "inbox")
+    text = _text(at)
+    assert "#100 · " in text and "beyond the rows shown above; narrow the search to reach it" in text
+    assert "Select a result" not in text
 
 
 def test_classic_inbox_still_replays_and_restores_its_window(monkeypatch, strict_network):

@@ -127,13 +127,37 @@ media queries in `ui/styles.py`; on a wide screen the reader's "Both drafts
 / One at a time" choice (hidden when narrow) can bring the switcher there
 too; the GPT-OSS baseline, the full analysis of the target email and the
 author notes behind expanders, the baseline only when cached),
-Thread detail (overview modules + reply strategies, reusing the
-Classic renderers), Data & methods (ablation for the case + the Real Data
-Dashboard), Enron inbox (`reader_inbox.py` — search by subject, risk filter,
-sort control, and one native row button per email whose label and key carry
-the original index; the open email *is* the selected row, so nothing can
-detach the detail from the row; the unfiltered list is capped at
-`MAX_ROWS`).
+Thread detail (`reader_detail.py` — the actions first: "Compare replies to
+email N" and "Back to the email"; then the last email as a fact from the
+thread, then what the three overview modules extracted: status (summary
+module), the deadlines the emails mention (task-extraction module) each
+verified against the emails — `deadline_evidence` finds the email whose body
+contains the date as written and offers "View email N", or says it was not
+found — and what is still open; the intent / tasks / summary modules behind
+expanders, the task table naming the email each task was taken from; then
+the three reply strategies through `render_strategies`. Classic's
+`render_overview_modules` is untouched), Data & methods (`reader_methods.py`
+— a sub-page button row; "Three prompting conditions" is about the case and
+shows `render_ablation_table`: one observation sentence, an aligned HTML
+table (metric per row, condition per column — risk pill, signal count with
+its violations + acts composition, tone trajectory, key observation; a
+missing result and a zero said differently), then per-condition expanders;
+"Mailbox data" is about the whole snapshot, has no case header and is
+rendered by `reader_mailbox.py`: counts computed at run time from
+`memory/*.json` each with its own artifact and denominator (mailbox 401 /
+triage 401 / simulator entries 400 are different sets), one distribution
+answering "how much of the mailbox needs a careful reply?", then contacts,
+the obligation ledger and the pipeline details behind expanders; Classic
+keeps its cards and its Real Data Dashboard), Enron inbox (`reader_inbox.py`
+— results beside the reading area, stacked on a narrow screen; search by
+subject, risk filter, sort control, and one native row button per email
+whose Markdown label leads with the bold subject and ends with the original
+index, and whose key carries it too; the open email *is* the selected row
+(outlined, `▶`), so nothing can detach the detail from the row; when a
+search removes the open email from the results the detail gives way to
+"Select a result to open it" with the open position kept (`nav_inbox_idx`
+untouched), so clearing the filter or the Classic replay brings it back;
+the unfiltered list is capped at `MAX_ROWS`).
 
 Classic (`classic.py`) keeps the pre-Reader interface: Scenario Explorer
 sections in sidebar order — PIC Analysis (default; `subtext_tab.py`, each
@@ -226,11 +250,15 @@ email analysis.
   header notes (Thread G), the reply target ("Compare replies to email 5",
   "View email 5", "Back to the email" restoring the reading position), the
   verified notes (only where the claim is verbatim in the cached draft),
-  generation conditions per cached tier and the optional baseline, Enron row → original
-  index under every sort (the marker follows the email through a re-sort), the
-  three integrity states, the shared
-  triage fallback (#365), the replay-window handling, and the local_dev paste
-  flow. AppTest elements must be re-fetched after every `.run()`; `find(at,
+  generation conditions per cached tier and the optional baseline, the
+  Thread detail's deadline evidence ("February 15, 2026 … as written in
+  email 3"), the aligned conditions table, the mailbox counts with their
+  denominators, Enron row → original
+  index under every sort (the marker follows the email through a re-sort),
+  the placeholder when a search removes the open email (and that the
+  position survives for the Classic replay), the three integrity states, the
+  shared triage fallback (#365), the replay-window handling, and the
+  local_dev paste flow. AppTest elements must be re-fetched after every `.run()`; `find(at,
   kind, key=...)` in `conftest.py` does that by widget key, and
   `click_nav` / `click_methods_tab` / `open_email` open a page, a Data &
   methods sub-page or an email the way a reader does.
