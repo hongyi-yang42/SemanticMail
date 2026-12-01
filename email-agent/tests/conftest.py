@@ -70,6 +70,61 @@ def mock_network(monkeypatch):
     return calls
 
 
+@pytest.fixture
+def strict_network(monkeypatch):
+    """Fail the test the moment any model client is reached. Used on the
+    read-only paths (public_demo walk over every page) where a call must
+    never happen at all — stricter than counting calls afterwards."""
+    def _refuse(*_args, **_kwargs):
+        raise AssertionError("model client was called on a read-only path")
+
+    import llm.baseline_client as baseline_mod
+    import llm.cache as cache_mod
+    import llm.client as client_mod
+    monkeypatch.setattr(cache_mod, "call_llm", _refuse)
+    monkeypatch.setattr(baseline_mod, "call_baseline_llm", _refuse)
+    monkeypatch.setattr(client_mod, "call_llm_with_usage", _refuse)
+
+
+@pytest.fixture
+def public_demo(monkeypatch):
+    """The deployment's runtime: public_demo, no model keys in the environment."""
+    monkeypatch.setenv("SEMANTICMAIL_RUNTIME", "public_demo")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+
+def find(at, kind: str, *, key=None, label=None):
+    """First AppTest element of ``kind`` (``radio``, ``selectbox``, ``button``,
+    ``text_input``, …) whose key or label matches."""
+    for el in getattr(at, kind):
+        if key is not None and el.key == key:
+            return el
+        if label is not None and el.label == label:
+            return el
+    raise AssertionError(f"no {kind} with key={key!r} label={label!r}: "
+                         f"{[(e.key, getattr(e, 'label', None)) for e in getattr(at, kind)]}")
+
+
+def block_for(at, key: str):
+    """The innermost AppTest block whose direct children include the element
+    with widget ``key``. A keyed ``st.container`` is not addressable by its key
+    in the element tree, so a container is found through what it holds."""
+    from streamlit.testing.v1.element_tree import Block
+
+    found = None
+    for node in at.main:  # depth-first: the last match is the innermost
+        if isinstance(node, Block) and any(getattr(c, "key", None) == key for c in node.children.values()):
+            found = node
+    assert found is not None, f"no block directly containing key={key!r}"
+    return found
+
+
+def direct(block) -> list:
+    """A block's direct children, in render order."""
+    return [block.children[i] for i in sorted(block.children)]
+
+
 def seed_cache(cache_dir, system_prompt: str, user_prompt: str, temperature: float,
                model: str, response: Any) -> None:
     """Write a fake cache entry that matches the given call signature."""

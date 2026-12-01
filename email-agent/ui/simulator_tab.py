@@ -150,15 +150,9 @@ def _call_cached(request) -> str:
     )
 
 
-def render_simulator_tab(thread_data: dict) -> None:
-    """Render the Reply Strategies section."""
-    st.markdown("## Reply Strategies")
-    st.caption(
-        "Three alternative replies the last recipient could send — direct, "
-        "diplomatic, strategic concession — each with a risk assessment, a "
-        "predicted reaction and its trade-offs."
-    )
-
+def render_strategies(thread_data: dict, heading_level: str = "###") -> None:
+    """The three alternative replies on their own (shared with the Reader
+    layout, which supplies its own heading and a lower heading level)."""
     request = strategies_request(thread_data)
     raw = load_or_generate(
         request,
@@ -186,10 +180,10 @@ def render_simulator_tab(thread_data: dict) -> None:
     if len(strategies) < 3:
         st.caption(f"The precomputed response contains {len(strategies)} strateg{'y' if len(strategies) == 1 else 'ies'} instead of 3.")
 
-    st.markdown("### At a glance")
+    st.markdown(f"{heading_level} At a glance")
     _render_summary_table(strategies, recommended)
 
-    st.markdown("### Side by side")
+    st.markdown(f"{heading_level} Side by side")
     cols = st.columns(len(strategies))
     for i, (col, strategy) in enumerate(zip(cols, strategies)):
         with col:
@@ -197,3 +191,14 @@ def render_simulator_tab(thread_data: dict) -> None:
 
     st.divider()
     _render_recommendation(strategies, recommended, parsed["reasoning"])
+
+
+def render_simulator_tab(thread_data: dict) -> None:
+    """Render the Reply Strategies section."""
+    st.markdown("## Reply Strategies")
+    st.caption(
+        "Three alternative replies the last recipient could send — direct, "
+        "diplomatic, strategic concession — each with a risk assessment, a "
+        "predicted reaction and its trade-offs."
+    )
+    render_strategies(thread_data)

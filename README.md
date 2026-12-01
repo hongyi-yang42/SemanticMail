@@ -77,28 +77,52 @@ Risk levels above reflect Condition A (Full PIC) cache output. Condition A distr
 
 ## Architecture
 
-The app runs in **three modes**, selected from the sidebar:
+One Streamlit app, two switchable layouts over the same cases, cache and
+deployment. The layout is the only thing in the URL: `?view=reader`
+(the default; anything else falls back to it) and `?view=classic`. The
+layout switch is a low-emphasis button at the right end of the first row of
+every page in both layouts. Which case, page and email you are reading lives
+in the session, so switching layouts keeps your place while a new tab starts
+fresh.
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│  Sidebar radio: [Scenario Explorer | Inbox Simulator | Real Data Dashboard] │
-└─────────────────────────────────────────────────────────────────────────┘
+Reader (default, ?view=reader) — written for a first-time reader
+    Casebook │ Replies │ Thread detail │ Data & methods │ Enron inbox
+    · Casebook: one email at a time, wording the analysis quotes marked in the
+      text, the earlier wording it is contrasted with, the reply gap computed
+      from the dates, a "Compare replies" entry beside the email, then the
+      stored analysis of that email (labelled "Model interpretation"); the
+      dataset author's notes sit collapsed apart.
+    · Replies: the two drafts one model wrote in one request, at the same
+      level, with the generation conditions read from what is cached.
+    · Enron inbox: the whole snapshot searchable by subject and filterable by
+      risk; each result is a row button carrying the email's original index,
+      and the selected row is the email shown below with its triage and
+      stored detail.
 
-Scenario Explorer (default) — 15 synthetic threads, 5 sections, all precomputed
-    PIC Analysis │ Reply Comparison │ Reply Strategies │ Thread Overview │ Ablation
-
-Inbox Simulator — Jeff Dasovich's 401-email Enron inbox
-    Browse → Triage → PIC → Memory Recall → Drafts (full-screen)
-
-Real Data Dashboard — pipeline output browser
-    Contacts │ Obligations │ Threads │ Triage results (full-screen)
+Classic (?view=classic) — the full interface for readers who know the project
+    Sidebar radio: [Scenario Explorer | Inbox Simulator | Real Data Dashboard]
+    Scenario Explorer — 15 synthetic threads, 5 sections, all precomputed
+        PIC Analysis │ Reply Comparison │ Reply Strategies │ Thread Overview │ Ablation
+    Inbox Simulator — Jeff Dasovich's 401-email Enron inbox, replayed
+        Browse → Triage → PIC → Memory Recall → Drafts
+    Real Data Dashboard — pipeline output browser
+        Contacts │ Obligations │ Threads │ Triage results
 ```
 
-Every result in the Scenario Explorer is read from `email-agent/data/cache/`;
-nothing is sent to a model at view time. `python warm_cache.py` (read-only)
-reports which requests are cached, and `python warm_cache.py --fill-missing`
-generates only the missing ones. The public deployment runs with
-`SEMANTICMAIL_RUNTIME=public_demo`, which refuses any cache miss.
+The two layouts map onto each other (Casebook ↔ PIC Analysis, Replies ↔ Reply
+Comparison, Thread detail ↔ Thread Overview / Reply Strategies, Data & methods
+↔ Ablation / Real Data Dashboard, Enron inbox ↔ Inbox Simulator), and the
+Enron selection is shared: an email picked in the Reader is the one the
+Classic replay opens on, with the replay window moved back to show it if
+needed and an explicit control to restore the window.
+
+Every result in the Scenario Explorer and the Reader is read from
+`email-agent/data/cache/`; nothing is sent to a model at view time.
+`python warm_cache.py` (read-only) reports which requests are cached, and
+`python warm_cache.py --fill-missing` generates only the missing ones. The
+public deployment runs with `SEMANTICMAIL_RUNTIME=public_demo`, which refuses
+any cache miss.
 
 ### Sprint-by-sprint data flow
 
@@ -213,6 +237,8 @@ streamlit run app.py
 ```
 
 Cached demo responses are included — the app works for demo purposes without an API key.
+The app opens in the Reader layout; `?view=classic` in the URL opens the
+Classic interface (see Architecture).
 
 To run the inbox-scale pipeline end-to-end on a single email:
 
@@ -225,7 +251,7 @@ python run_agent.py /path/to/email.eml --local-only
 
 ```
 email-agent/
-├── app.py                       # Streamlit entry (3 modes: Demo / Inbox Simulator / Dashboard)
+├── app.py                       # Streamlit entry: one page config, renders the Reader or the Classic layout
 ├── requirements.txt             # Pinned dependencies
 │
 ├── ── Sprint 5: end-to-end CLI ──
@@ -298,14 +324,24 @@ email-agent/
 │   └── simulator_cache.json    # Pre-warmed Inbox Simulator cache: triage + PIC + memory + COLD/SCAFFOLDED drafts (Enron 401-email corpus)
 │
 └── ui/
-    ├── components.py            # Shared UI components (email cards, risk/tone labels, cache-first loading)
-    ├── styles.py                # Minimal CSS: page padding, wrapped email text, left-aligned buttons
+    ├── app dispatch: app.py reads ?view= and renders exactly one layout per run
+    ├── view_state.py           # Shared reading position (case, page, email) + the ?view= rule; widgets are views onto it
+    ├── topbar.py               # The one row both layouts share: brand + layout switch
+    ├── styles.py               # Minimal CSS: header clearance, wrapped email text, highlight marks, scoped rules
+    ├── components.py           # Shared UI components (email cards, risk/tone labels, cache-first loading)
+    ├── reader.py               # Reader layout shell: case header ("Choose case"), page nav, dispatch
+    ├── reader_casebook.py      # Casebook: verbatim highlights, earlier wording, reply gap, model interpretation
+    ├── reader_replies.py       # Replies: literal vs context-aware drafts + generation conditions + optional baseline
+    ├── reader_detail.py        # Thread detail (overview modules + reply strategies, reusing the Classic renderers)
+    ├── reader_methods.py       # Data & methods: three prompting conditions for the case + mailbox data
+    ├── reader_inbox.py         # Enron inbox: search / risk filter / sort, one row button per email → email, triage, stored detail
+    ├── classic.py              # Classic layout shell: sidebar modes + Scenario Explorer sections + paste mode
     ├── subtext_tab.py           # PIC Analysis (default section): email ↔ analysis aligned by email_index
     ├── draft_tab.py             # Reply Comparison: literal-only vs pragmatics-aware drafts (+ optional GPT-OSS)
     ├── simulator_tab.py         # Reply Strategies: 3 alternative replies with summary table
     ├── overview_tab.py          # Thread Overview: scenario, emails, classification, tasks, summary
     ├── ablation_tab.py          # Ablation: 3 prompting conditions side by side, descriptive only
-    ├── inbox_simulator.py       # Inbox Simulator mode (full-screen, 401 Enron emails)
+    ├── inbox_simulator.py       # Inbox Simulator mode (full-screen, 401 Enron emails); shared triage/draft state helpers
     └── real_data_tab.py         # Real Data Dashboard mode (full-screen pipeline browser)
 ```
 

@@ -14,18 +14,27 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+The app opens in the Reader layout; append `?view=classic` for the Classic
+interface. Running from the repository root (`streamlit run
+email-agent/app.py`) is what picks up the root `.streamlit/config.toml`
+(theme, server settings); from inside `email-agent/` Streamlit uses its
+defaults.
+
 The app works for demo purposes without API keys thanks to pre-computed cached responses. For live analysis, set `DEEPSEEK_API_KEY` in `email-agent/.env`. Baseline comparison also requires `OPENROUTER_API_KEY`.
 
-There is no test suite or CI/CD pipeline.
+There is no CI/CD pipeline; the pytest suite lives in `email-agent/tests/` (see Tests).
 
 ## Architecture
 
 The app lives in `email-agent/` and follows a layered architecture:
 
 ```
-app.py (Streamlit entry, 3 modes; Scenario Explorer has 5 sections)
-  → ui/ (section modules + shared components)
-    → prompts/ (system prompts + user prompt formatters)
+app.py (Streamlit entry: one page config; ?view= picks ONE layout per run)
+  → ui/view_state.py (shared reading position: case, page, email — session only)
+  → ui/reader.py (Reader layout: Casebook | Replies | Thread detail | Data & methods | Enron inbox)
+  → ui/classic.py (Classic layout: sidebar modes; Scenario Explorer has 5 sections)
+    → ui/ (section modules + shared components)
+      → prompts/ (system prompts + user prompt formatters)
       → prompts/requests.py (canonical request list — defines every cache key the UI uses)
       → llm/ (API clients + cache layer)
         → data/ (demo threads + cached JSON responses)
@@ -56,7 +65,62 @@ Fifteen hardcoded email threads (A–O) in Chinese workplace contexts, each buil
 
 ### UI Layer (`ui/`)
 
-Scenario Explorer sections, in sidebar order: PIC Analysis (default; `subtext_tab.py`, each email shown beside its analysis, aligned by `email_index`), Reply Comparison (`draft_tab.py`, literal-only vs pragmatics-aware drafts from one request, GPT-OSS as an additional baseline when cached), Reply Strategies (`simulator_tab.py`, 3 alternatives), Thread Overview (`overview_tab.py`), Ablation (`ablation_tab.py`). In `public_demo` these render cached results directly and show no generate control; `local_dev` offers a Generate button on a cache miss. Shared components (email cards, one badge map per prompt vocabulary, `load_or_generate`) live in `ui/components.py`; `ui/styles.py` holds only the few CSS rules native widgets cannot express.
+Two layouts over the same cases and cache, switched by a tertiary button in
+the shared top row (`ui/topbar.py`). The layout is the only thing in the URL:
+`?view=reader` (default; absent or unknown values fall back to it) and
+`?view=classic`. Everything that makes up the reading position — case, page,
+selected email, Enron selection, pasted text, search text — lives in
+`st.session_state` under `nav_*` keys (`ui/view_state.py`), never in the URL.
+Widgets carry layout-specific keys (`reader_*` / `classic_*`) and are views
+onto that state: each one is created after `synced(key, canonical_value)`,
+which writes the canonical value into the widget's own copy on every run (a
+keyed widget keeps its id across runs, and the browser keeps showing — and
+resending — the value it last showed for that id if the server merely
+re-creates the widget), so a key unmounted with the other layout can never
+override the canonical value. A refresh restores the layout from the URL; a
+new tab is a new session and starts on case A.
+
+Reader pages: Casebook (`reader_casebook.py` — the thread subject is the page
+title, the case label an eyebrow; the selected email with every span the stored
+analysis or the author's signal list quotes *and* that occurs verbatim in that
+email marked in the text (author-listed pairs get the full mark, model-only
+quotes a dotted underline), the paired earlier wording, the reply gap computed
+from the dates, the primary "Compare replies →" button, then the stored
+analysis of that email under "Model interpretation"; author notes collapsed
+apart; below 752px the notes stack under the email and the thread-so-far
+moves below the button), Replies (`reader_replies.py` — one line on how the
+drafts were generated with the full conditions behind "Generation details";
+the two drafts from one request at the same level, tier read through
+`resolve_draft`; the screen width picks what shows: both drafts side by side
+when wide, a Literal / Context-aware switcher and the chosen draft when
+narrow — all blocks rendered from one resolution and the inapplicable ones
+hidden by media queries in `ui/styles.py`; on a wide screen the reader's
+"Both drafts / One at a time" choice (hidden when narrow) can bring the
+switcher there too; the GPT-OSS baseline only when cached),
+Thread detail (overview modules + reply strategies, reusing the
+Classic renderers), Data & methods (ablation for the case + the Real Data
+Dashboard), Enron inbox (`reader_inbox.py` — search by subject, risk filter,
+sort control, and one native row button per email whose label and key carry
+the original index; the open email *is* the selected row, so nothing can
+detach the detail from the row; the unfiltered list is capped at
+`MAX_ROWS`).
+
+Classic (`classic.py`) keeps the pre-Reader interface: Scenario Explorer
+sections in sidebar order — PIC Analysis (default; `subtext_tab.py`, each
+email shown beside its analysis, aligned by `email_index`), Reply Comparison
+(`draft_tab.py`), Reply Strategies (`simulator_tab.py`), Thread Overview
+(`overview_tab.py`), Ablation (`ablation_tab.py`) — plus the Inbox Simulator
+(`inbox_simulator.py`; its `resolve_triage` / `draft_state` helpers are the
+single source for triage and draft availability, shared with the Reader) and
+the Real Data Dashboard (`real_data_tab.py`). In `public_demo` every page
+renders cached results and shows no generate control; `local_dev` offers a
+Generate button on a cache miss. Shared components live in `ui/components.py`;
+`ui/styles.py` holds only the few CSS rules native widgets cannot express
+(header clearance, wrapped email text, highlight marks, per-container minimum
+column widths that let a `st.container(key=...)` column row wrap on narrow
+screens — Streamlit columns never stack on their own — and the narrow-screen
+rules that wrap below that threshold: which Replies layout is shown, and where
+the Casebook's thread-so-far sits).
 
 ## Key Conventions
 
@@ -98,9 +162,11 @@ are not constrained.
 
 ### Paste mode
 
-"Paste your own email…" is visible in the sidebar only when
-`SEMANTICMAIL_RUNTIME=local_dev`. The public demo is cache-only and does
-not expose ad-hoc email analysis.
+"Paste your own email…" is an option of the case selector only when
+`SEMANTICMAIL_RUNTIME=local_dev` (the Classic sidebar's "Scenario" and the
+Reader's "Choose case"); the pasted text is kept in the session and shared
+by both layouts. The public demo is cache-only and does not expose ad-hoc
+email analysis.
 
 ### Tests
 
@@ -110,15 +176,28 @@ not expose ad-hoc email analysis.
 - `test_runtime_guards.py` — cache-hit no-network, public_demo/unset/unknown
   block-on-miss, local_dev calls-network-once, cli_warmer bypass, baseline
   routing, rate-limit cap, `peek_cached` read-only, malformed-file-is-a-miss,
-  default load (PIC Analysis from cache, zero calls, no Generate control),
-  public_demo cache-miss states, local_dev Generate only on a miss.
+  default load (Reader Casebook from cache, zero calls, no Generate control),
+  the same for `?view=classic` (PIC Analysis), public_demo cache-miss states
+  in both layouts, local_dev Generate only on a miss.
 - `test_demo_coverage.py` — the pytest mirror of `warm_cache.py --check`:
-  every mandatory request cached for every thread, plus an AppTest pass over
-  all 15 scenarios × 5 sections with zero network calls. Uses the real
-  `data/cache/`, so it fails when a prompt change moves a cache key.
+  every mandatory request cached for every thread, plus AppTest passes over
+  all 15 scenarios × 5 Classic sections and × 4 Reader pages, and the Reader's
+  Enron inbox search, with the model clients patched to raise (any call fails
+  the test on the spot). Uses the real `data/cache/` and `memory/`, so it
+  fails when a prompt change moves a cache key.
 - `test_presentation.py` — label vocabularies (risk vs urgency vs strategy
   risk), HTML escaping, scenario-label round trip, PIC alignment by
   `email_index`, empty/malformed strategies and drafts, draft-tier resolution.
+- `test_views.py` — the `?view=` rules, switch buttons touching only that
+  parameter, the reading position travelling across layouts (case O → Replies
+  → Classic Reply Comparison → Reader; A opens on the professor's email),
+  verbatim/data-driven highlights and the computed reply gap, generation
+  conditions per cached tier and the optional baseline, Enron row → original
+  index under every sort (the marker follows the email through a re-sort), the
+  three integrity states, the shared
+  triage fallback (#365), the replay-window handling, and the local_dev paste
+  flow. AppTest elements must be re-fetched after every `.run()`; `find(at,
+  kind, key=...)` in `conftest.py` does that by widget key.
 
 ```
 cd email-agent

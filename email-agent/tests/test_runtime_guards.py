@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 import pytest
 
@@ -24,6 +25,7 @@ from llm.cache import (
     cached_call_llm,
     peek_cached,
 )
+from tests.conftest import find
 
 SYS = "sys"
 USR = "usr"
@@ -172,49 +174,80 @@ def test_rate_limit_blocks_after_cap(tmp_cache_dir, mock_network, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# App-level: Scenario Explorer dispatcher (via AppTest)
+# App-level: layout dispatch and Scenario Explorer sections (via AppTest)
 # ---------------------------------------------------------------------------
 
 
-def _make_app_test(monkeypatch, runtime: str):
-    """Helper: build an AppTest for app.py with the given runtime mode."""
+def _make_app_test(monkeypatch, runtime: str, view: str | None = None):
+    """Helper: build an AppTest for app.py with the given runtime mode and
+    (optionally) the ``view`` query parameter of the shared links."""
     from streamlit.testing.v1 import AppTest
     monkeypatch.setenv("SEMANTICMAIL_RUNTIME", runtime)
     app_path = os.path.join(os.path.dirname(__file__), "..", "app.py")
-    return AppTest.from_file(app_path, default_timeout=30)
+    at = AppTest.from_file(app_path, default_timeout=30)
+    if view is not None:
+        at.query_params["view"] = view
+    return at
 
 
 def _all_text(at) -> str:
-    """Everything visible, for absence checks."""
+    """Everything visible as plain text (markdown emphasis and HTML tags
+    stripped), for presence/absence checks."""
     parts = []
     for attr in ("markdown", "caption", "info", "warning", "error", "success", "text", "header", "subheader", "metric"):
         for el in getattr(at, attr, []):
-            parts.append(str(getattr(el, "value", "") or ""))
-    for attr in ("expander", "button", "selectbox"):
+            parts.append(re.sub(r"<[^>]+>", "", str(getattr(el, "value", "") or "")).replace("**", ""))
+    for attr in ("expander", "button", "selectbox", "radio", "text_input", "tabs"):
         for el in getattr(at, attr, []):
             parts.append(str(getattr(el, "label", "") or ""))
     return "\n".join(parts)
 
 
-def test_app_default_load_is_pic_from_real_cache(monkeypatch, mock_network):
-    """Default load (Scenario Explorer, first scenario, default section = PIC
-    Analysis) renders the cached PIC result and fires zero LLM calls in
-    public_demo. Uses the real cache directory on purpose: this is the
-    deployed demo's landing page."""
+def _no_generate(at) -> None:
+    assert not any("Generate" in (b.label or "") or "Run PIC" in (b.label or "") for b in at.button), [
+        b.label for b in at.button
+    ]
+
+
+def test_app_default_load_is_reader_casebook_from_real_cache(monkeypatch, mock_network):
+    """Default load is the Reader layout (Scenario A, its last email) rendered
+    from the real cache, with zero LLM calls in public_demo — the deployed
+    demo's landing page."""
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
 
-    # Section radio (main area) defaults to pic; sidebar mode radio defaults to explorer
-    assert at.radio[0].value == "pic"
-    assert at.radio[1].value == "Scenario Explorer"
+    assert find(at, "radio", key="reader_page").value == "case"
+    assert find(at, "radio", key="reader_email").value == 4
+    assert find(at, "button", key="reader_view_switch").label == "Use classic view"
+    assert not any(k == "classic_section" for k in (r.key for r in at.radio))  # only one layout renders
+
+    text = _all_text(at)
+    assert "Model interpretation" in text
+    assert "I will review when I get a chance" in text
+    assert "Sure, happy to help!" in text
+    assert "5 days" in text
+    assert "Request for Recommendation Letter" in text and "Jan 18, 2026" in text
+    assert "not precomputed" not in text.lower()
+    _no_generate(at)
+
+    assert mock_network["deepseek"] == 0
+    assert mock_network["openrouter"] == 0
+
+
+def test_classic_load_is_pic_from_real_cache(monkeypatch, mock_network):
+    """``?view=classic`` lands on the Scenario Explorer's PIC Analysis for the
+    first scenario, from cache, zero calls."""
+    at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO, view="classic").run()
+
+    assert find(at, "radio", key="classic_section").value == "pic"
+    assert find(at, "radio", key="classic_mode").value == "scenario"
+    assert find(at, "button", key="classic_view_switch").label == "Use reader view"
 
     text = _all_text(at)
     assert "PIC Analysis" in text
     assert "Analysis · Email 1" in text and "Analysis · Email 4" in text
     assert "Scenario notes" in text
     assert "not precomputed" not in text.lower()
-
-    # No generate control anywhere on the landing page
-    assert not any("Generate" in (b.label or "") for b in at.button)
+    _no_generate(at)
 
     assert mock_network["deepseek"] == 0
     assert mock_network["openrouter"] == 0
@@ -223,15 +256,15 @@ def test_app_default_load_is_pic_from_real_cache(monkeypatch, mock_network):
 def test_public_demo_sections_render_from_cache_without_generate(monkeypatch, mock_network):
     """Switching to Reply Strategies and Reply Comparison in public_demo
     renders the cached result directly — no Generate button, zero calls."""
-    at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
+    at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO, view="classic").run()
 
-    at.radio[0].set_value("strategies").run()
-    assert not any("Generate" in (b.label or "") for b in at.button)
+    find(at, "radio", key="classic_section").set_value("strategies").run()
+    _no_generate(at)
     assert "At a glance" in _all_text(at)
     assert "Direct" in _all_text(at) and "Diplomatic" in _all_text(at)
 
-    at.radio[0].set_value("compare").run()
-    assert not any("Generate" in (b.label or "") for b in at.button)
+    find(at, "radio", key="classic_section").set_value("compare").run()
+    _no_generate(at)
     text = _all_text(at)
     assert "Literal-only draft" in text and "Pragmatics-aware draft" in text
     assert "Generation conditions" in text
@@ -244,35 +277,57 @@ def test_public_demo_sections_render_from_cache_without_generate(monkeypatch, mo
 def test_local_dev_offers_generate_only_on_cache_miss(tmp_cache_dir, mock_network, monkeypatch):
     """With an empty cache, local_dev shows a generate control for the
     sections that need one, and nothing fires until it is clicked."""
-    at = _make_app_test(monkeypatch, RUNTIME_LOCAL_DEV).run()
-    at.radio[0].set_value("strategies").run()
+    at = _make_app_test(monkeypatch, RUNTIME_LOCAL_DEV, view="classic").run()
+    find(at, "radio", key="classic_section").set_value("strategies").run()
     labels = [b.label or "" for b in at.button]
     assert any("Generate reply strategies" in lab for lab in labels), labels
     assert mock_network["deepseek"] == 0
 
-    at.radio[0].set_value("compare").run()
+    find(at, "radio", key="classic_section").set_value("compare").run()
     labels = [b.label or "" for b in at.button]
     assert any("Generate comparison" in lab for lab in labels), labels
     assert mock_network["deepseek"] == 0
     assert mock_network["openrouter"] == 0
 
+    # The Reader's Casebook offers the same PIC generation through the same helper.
+    at = _make_app_test(monkeypatch, RUNTIME_LOCAL_DEV).run()
+    labels = [b.label or "" for b in at.button]
+    assert any("Run PIC analysis" in lab for lab in labels), labels
+    assert mock_network["deepseek"] == 0
+
 
 def test_public_demo_cache_miss_states_not_precomputed(tmp_cache_dir, mock_network, monkeypatch):
     """With an empty cache, public_demo states the result is not precomputed
     and never shows a generate control."""
+    at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO, view="classic").run()
+    for value in ("pic", "compare", "strategies", "overview", "ablation"):
+        find(at, "radio", key="classic_section").set_value(value).run()
+        _no_generate(at)
+        assert "precomputed" in _all_text(at).lower(), value
+    assert mock_network["deepseek"] == 0
+    assert mock_network["openrouter"] == 0
+
+    # Same in the Reader: the email still shows, the reading is stated as absent.
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
-    for section in ("pic", "compare", "strategies", "overview", "ablation"):
-        at.radio[0].set_value(section).run()
-        assert not any("Generate" in (b.label or "") for b in at.button), section
-        assert "precomputed" in _all_text(at).lower(), section
+    for value in ("case", "replies", "detail", "methods"):
+        find(at, "radio", key="reader_page").set_value(value).run()
+        _no_generate(at)
+        text = _all_text(at).lower()
+        assert "precomputed" in text, value
+    find(at, "radio", key="reader_page").set_value("case").run()
+    text = _all_text(at)
+    assert "I will review when I get a chance" in text  # the email itself needs no cache
     assert mock_network["deepseek"] == 0
     assert mock_network["openrouter"] == 0
 
 
 def test_paste_mode_hidden_in_public_demo(monkeypatch, mock_network):
-    """Paste-your-own is a local_dev-only option."""
+    """Paste-your-own is a local_dev-only option, in both layouts."""
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
-    options = list(at.selectbox[0].options)
+    options = list(find(at, "selectbox", key="reader_case").options)
     assert not any("Paste" in o for o in options)
     assert len(options) == 15
     assert all(o.startswith("Thread ") for o in options)  # English labels
+
+    at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO, view="classic").run()
+    assert not any("Paste" in o for o in find(at, "selectbox", key="classic_scenario").options)

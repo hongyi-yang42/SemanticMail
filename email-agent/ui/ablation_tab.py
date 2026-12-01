@@ -219,14 +219,9 @@ def _render_condition(label: str, note: str, raw: Optional[str], analysis: Optio
                     st.markdown("")
 
 
-def render_ablation_tab(thread_data: dict) -> None:
-    """Render the Ablation section."""
-    st.markdown("## Ablation")
-    st.caption(
-        "The same thread analysed under three prompting conditions with the same "
-        "JSON schema enforced. One precomputed run per condition."
-    )
-
+def render_ablation(thread_data: dict) -> None:
+    """The three-condition comparison on its own (shared with the Reader
+    layout, which supplies its own heading)."""
     pic = pic_request(thread_data)
     requests = {"subtext": pic, "ablation_B_generic": None, "ablation_C_no_analysis": None}
     b, c = ablation_requests(thread_data)
@@ -254,3 +249,13 @@ def render_ablation_tab(thread_data: dict) -> None:
     for col, (key, label) in zip(cols, CONDITION_LABELS.items()):
         with col:
             _render_condition(label, CONDITION_NOTES[key], raws[key], analyses[key], extracts[key])
+
+
+def render_ablation_tab(thread_data: dict) -> None:
+    """Render the Ablation section."""
+    st.markdown("## Ablation")
+    st.caption(
+        "The same thread analysed under three prompting conditions with the same "
+        "JSON schema enforced. One precomputed run per condition."
+    )
+    render_ablation(thread_data)
