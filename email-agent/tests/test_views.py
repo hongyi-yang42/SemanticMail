@@ -62,6 +62,7 @@ from ui.view_state import (
     READER_INBOX,
     READER_METHODS,
     READER_REPLIES,
+    methods_tab_from_classic,
     parse_view,
     reader_page_from_classic,
 )
@@ -137,6 +138,67 @@ def test_parse_view(values, expected):
 )
 def test_reader_page_from_classic(mode, section, page):
     assert reader_page_from_classic(mode, section) == page
+
+
+@pytest.mark.parametrize(
+    "mode, section, tab",
+    [
+        ("scenario", "ablation", "conditions"),  # the Scenario Explorer's Ablation → Three prompting conditions
+        ("data", "pic", "mailbox"),  # the Real Data Dashboard → Mailbox data (the section is irrelevant in that mode)
+        ("data", "ablation", "mailbox"),
+        ("inbox", "pic", None),
+        ("scenario", "pic", None),
+        ("scenario", "compare", None),
+    ],
+)
+def test_methods_tab_from_classic(mode, section, tab):
+    assert methods_tab_from_classic(mode, section) == tab
+
+
+def test_data_and_methods_sub_pages_map_both_ways_from_what_is_open_now(monkeypatch, strict_network):
+    """Reader "Mailbox data" ↔ Classic Real Data Dashboard; Reader "Three
+    prompting conditions" ↔ Classic Scenario Explorer / Ablation. Each hop
+    starts from the opposite state left in the other layout, so a mapping that
+    remembered the other layout's last position instead of the current page
+    would fail every assertion here."""
+    at = _app(monkeypatch).run()
+    find(at, "radio", key="reader_page").set_value("methods").run()
+    find(at, "radio", key="reader_methods_tab").set_value("mailbox").run()
+    assert "Mailbox data" in _text(at) and "Dataset Overview" in _text(at)
+
+    # Mailbox data → the dashboard, although Classic was last on the Scenario Explorer (its default)
+    find(at, "button", key="reader_view_switch").click().run()
+    assert find(at, "radio", key="classic_mode").value == "data"
+    assert "Dataset Overview" in _text(at)
+    # Classic moves on to Ablation: back in the Reader it must be the conditions, not the mailbox tab left there
+    find(at, "radio", key="classic_mode").set_value("scenario").run()
+    find(at, "radio", key="classic_section").set_value("ablation").run()
+    find(at, "button", key="classic_view_switch").click().run()
+    assert find(at, "radio", key="reader_page").value == "methods"
+    assert find(at, "radio", key="reader_methods_tab").value == "conditions"
+    assert "Three prompting conditions" in _text(at)
+    # …and that tab, carried back, lands on Ablation
+    find(at, "button", key="reader_view_switch").click().run()
+    assert find(at, "radio", key="classic_mode").value == "scenario"
+    assert find(at, "radio", key="classic_section").value == "ablation"
+
+    # Classic moves on to the dashboard: back in the Reader it must be the mailbox tab, not the conditions tab left there
+    find(at, "radio", key="classic_mode").set_value("data").run()
+    find(at, "button", key="classic_view_switch").click().run()
+    assert find(at, "radio", key="reader_page").value == "methods"
+    assert find(at, "radio", key="reader_methods_tab").value == "mailbox"
+    assert "Mailbox data" in _text(at)
+    # The reader picks the conditions while Classic still shows the dashboard: that is what must be carried back
+    find(at, "radio", key="reader_methods_tab").set_value("conditions").run()
+    find(at, "button", key="reader_view_switch").click().run()
+    assert find(at, "radio", key="classic_mode").value == "scenario"
+    assert find(at, "radio", key="classic_section").value == "ablation"
+    # …and the dashboard → Mailbox data → dashboard, round and round
+    find(at, "radio", key="classic_mode").set_value("data").run()
+    find(at, "button", key="classic_view_switch").click().run()
+    assert find(at, "radio", key="reader_methods_tab").value == "mailbox"
+    find(at, "button", key="reader_view_switch").click().run()
+    assert find(at, "radio", key="classic_mode").value == "data"
 
 
 def test_default_layout_is_reader_and_classic_is_opt_in(monkeypatch, strict_network):

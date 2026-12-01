@@ -125,14 +125,19 @@ def current_view() -> str:
 
 def _on_switch_view(target: str) -> None:
     """Button callback: carry the reading position across, then set the
-    ``view`` query parameter. Other query parameters are untouched."""
+    ``view`` query parameter. Other query parameters are untouched. Data &
+    methods is mapped by what is being looked at now — its two sub-pages are
+    two different places in the Classic layout — never by what was last
+    open there."""
     if target not in VIEWS:
         return
     if target == READER:
-        st.session_state["nav_reader_page"] = reader_page_from_classic(
-            st.session_state.get("nav_classic_mode", CLASSIC_SCENARIO),
-            st.session_state.get("nav_classic_section", "pic"),
-        )
+        mode = st.session_state.get("nav_classic_mode", CLASSIC_SCENARIO)
+        section = st.session_state.get("nav_classic_section", "pic")
+        st.session_state["nav_reader_page"] = reader_page_from_classic(mode, section)
+        tab = methods_tab_from_classic(mode, section)
+        if tab is not None:
+            st.session_state["nav_methods_tab"] = tab
     else:
         _map_reader_page_to_classic(st.session_state.get("nav_reader_page", READER_CASE))
     st.query_params[VIEW_PARAM] = target
@@ -238,6 +243,13 @@ def set_selected_email(pos: int) -> None:
 # ---------------------------------------------------------------------------
 
 
+#: Data & methods is two places in the Classic layout: the mailbox data is
+#: the Real Data Dashboard, the prompting conditions the Scenario Explorer's
+#: Ablation section. Both directions go through these two names.
+CLASSIC_FOR_METHODS_TAB = {METHODS_MAILBOX: CLASSIC_DATA, METHODS_CONDITIONS: "ablation"}
+METHODS_TAB_FOR_CLASSIC = {CLASSIC_DATA: METHODS_MAILBOX, "ablation": METHODS_CONDITIONS}
+
+
 def reader_page_from_classic(mode: str, section: str) -> str:
     if mode == CLASSIC_INBOX:
         return READER_INBOX
@@ -252,16 +264,29 @@ def reader_page_from_classic(mode: str, section: str) -> str:
     }.get(section, READER_CASE)
 
 
+def methods_tab_from_classic(mode: str, section: str) -> str | None:
+    """The Data & methods sub-page that shows what the Classic layout is
+    showing; ``None`` when that is not Data & methods."""
+    if reader_page_from_classic(mode, section) != READER_METHODS:
+        return None
+    return METHODS_TAB_FOR_CLASSIC[CLASSIC_DATA if mode == CLASSIC_DATA else section]
+
+
 def _map_reader_page_to_classic(page: str) -> None:
     s = st.session_state
     if page == READER_INBOX:
         s["nav_classic_mode"] = CLASSIC_INBOX
         return
     if page == READER_METHODS:
-        if s.get("nav_classic_mode") == CLASSIC_DATA:
-            return
-        s["nav_classic_mode"] = CLASSIC_SCENARIO
-        s["nav_classic_section"] = "ablation"
+        # Which of the two places depends on the sub-page open now, not on
+        # which of them was last open in the Classic layout.
+        tab = s.get("nav_methods_tab", METHODS_CONDITIONS)
+        where = CLASSIC_FOR_METHODS_TAB.get(tab if tab in METHODS_TABS else METHODS_CONDITIONS)
+        if where == CLASSIC_DATA:
+            s["nav_classic_mode"] = CLASSIC_DATA
+        else:
+            s["nav_classic_mode"] = CLASSIC_SCENARIO
+            s["nav_classic_section"] = where
         return
     s["nav_classic_mode"] = CLASSIC_SCENARIO
     if page == READER_REPLIES:
