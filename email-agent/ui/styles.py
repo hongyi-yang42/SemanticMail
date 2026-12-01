@@ -11,6 +11,22 @@ narrow layouts keep working.
 
 import streamlit as st
 
+# ---------------------------------------------------------------------------
+# Keyed blocks and the box Streamlit puts around them
+# ---------------------------------------------------------------------------
+
+#: The box around a ``st.container(key=…)`` — a direct child of the parent
+#: vertical block, and so the real flex item. Streamlit 1.56 (dev machines)
+#: calls it a layout wrapper; 1.44 (the pinned version) a border wrapper.
+_WRAPPER = ':is([data-testid="stLayoutWrapper"], [data-testid="stVerticalBlockBorderWrapper"])'
+
+
+def _wrapper_of(key: str) -> str:
+    """Selector for the box around keyed block ``key`` *as a flex item* of its
+    vertical block — so an outer box that merely contains the block (the one
+    around a whole page section) does not match."""
+    return f'[data-testid="stVerticalBlock"] > {_WRAPPER}:has(.st-key-{key})'
+
 
 def inject_styles() -> None:
     """Inject the few custom CSS rules the app needs."""
@@ -115,56 +131,69 @@ def inject_styles() -> None:
             min-width: 20rem;
         }
 
+        </style>
+        """
+        + _width_rules(),
+        unsafe_allow_html=True,
+    )
+
+
+def _width_rules() -> str:
+    """The rules that depend on the screen width, in a second <style> inside
+    the same element (a separate element would cost a gap of blank space).
+    Rendered from Python so the wrapper selectors stay in step with
+    :func:`replies_one_at_a_time_css`."""
+    return f"""
+        <style>
         /* Narrow screens (below 47rem = 752px, where the Casebook's 24rem +
            18rem columns plus gap and page padding stop fitting side by side).
            The Replies page renders every block and hides the ones that do not
            apply: display:none keeps the hidden widgets out of the Tab order.
            Narrow: the wide-screen layout choice and the two side-by-side
            drafts go, the switcher with the chosen draft stays — one tap,
-           nothing to pick first. Streamlit wraps each keyed block of the main
-           area in a layout wrapper, and an empty wrapper still counts as a
-           flex child (a gap of blank space on each side), so the wrapper is
-           hidden with the block; the :has() rules sit apart from the plain
-           ones so a browser without :has() loses only the gap, not the hiding.
-           The Casebook's notes column has stacked under the email; its
-           thread-so-far (sm-casebook-history, wrapped the same way, and the
-           wrapper is the flex item) moves below the Compare replies button so
-           the order reads: key wording, earlier wording, Compare replies, the
-           rest of the thread, then the full analysis. */
-        @media (max-width: 751.98px) {
+           nothing to pick first. Streamlit puts a box around each keyed block
+           and that box is the flex item; an empty box still counts (a gap of
+           blank space on each side), so the box is hidden with the block. The
+           :has() rules sit apart from the plain ones so a browser without
+           :has() loses only the gap, not the hiding. The Casebook's notes
+           column has stacked under the email; its thread-so-far
+           (sm-casebook-history) moves below the Compare replies button — the
+           order on the box, scoped to the casebook so the box around the whole
+           casebook section, which also contains it, is untouched — so the
+           order reads: key wording, earlier wording, Compare replies, the rest
+           of the thread, then the full analysis. */
+        @media (max-width: 751.98px) {{
             .st-key-sm-replies-layout,
-            .st-key-sm-replies-wide {
+            .st-key-sm-replies-wide {{
                 display: none;
-            }
-            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-layout),
-            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-wide) {
+            }}
+            {_wrapper_of("sm-replies-layout")},
+            {_wrapper_of("sm-replies-wide")} {{
                 display: none;
-            }
-            .st-key-sm-casebook [data-testid="stLayoutWrapper"]:has(> .st-key-sm-casebook-history) {
+            }}
+            .st-key-sm-casebook {_wrapper_of("sm-casebook-history")} {{
                 order: 1;
-            }
-        }
-        @media (min-width: 752px) {
-            .st-key-sm-replies-narrow {
+            }}
+        }}
+        @media (min-width: 752px) {{
+            .st-key-sm-replies-narrow {{
                 display: none;
-            }
-            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-narrow) {
+            }}
+            {_wrapper_of("sm-replies-narrow")} {{
                 display: none;
-            }
-        }
+            }}
+        }}
 
         /* Holds only the <style> of replies_one_at_a_time_css(); the sheet
            applies from inside a hidden element. */
-        .st-key-sm-replies-override {
+        .st-key-sm-replies-override {{
             display: none;
-        }
-        [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-override) {
+        }}
+        {_wrapper_of("sm-replies-override")} {{
             display: none;
-        }
+        }}
         </style>
-        """,
-        unsafe_allow_html=True,
-    )
+        """
 
 
 def replies_one_at_a_time_css() -> str:
@@ -173,22 +202,23 @@ def replies_one_at_a_time_css() -> str:
     side-by-side drafts. Rendered on that page after the global sheet, so it
     wins at equal specificity. A narrow screen needs no override — it shows
     the switcher whatever the choice says."""
-    return """
+    return f"""
         <style>
         /* Replies, "One at a time" on a wide screen */
-        @media (min-width: 752px) {
-            .st-key-sm-replies-wide {
+        @media (min-width: 752px) {{
+            .st-key-sm-replies-wide {{
                 display: none;
-            }
-            .st-key-sm-replies-narrow {
+            }}
+            .st-key-sm-replies-narrow {{
                 display: flex;
-            }
-            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-wide) {
+            }}
+            {_wrapper_of("sm-replies-wide")} {{
                 display: none;
-            }
-            [data-testid="stLayoutWrapper"]:has(> .st-key-sm-replies-narrow) {
+            }}
+            {_wrapper_of("sm-replies-narrow")} {{
                 display: flex;
-            }
-        }
+                flex-direction: column;
+            }}
+        }}
         </style>
         """

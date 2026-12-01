@@ -14,6 +14,7 @@ import re
 from datetime import date
 
 import pytest
+from streamlit.testing.v1.element_tree import Block
 
 from data.threads import THREAD_MAP
 from prompts.requests import resolve_draft
@@ -411,7 +412,7 @@ def test_replies_narrow_switcher_shows_the_chosen_draft_under_its_title(monkeypa
     find(at, "radio", key="reader_replies_layout").set_value("one").run()
     (sheet,) = _override_sheets(at)
     assert "@media (min-width: 752px)" in sheet and ".st-key-sm-replies-wide" in sheet and ".st-key-sm-replies-narrow" in sheet
-    assert 'stLayoutWrapper"]:has(> .st-key-sm-replies-wide)' in sheet  # the wrapper goes with the block, or it leaves a gap
+    assert ':has(.st-key-sm-replies-wide)' in sheet and "stVerticalBlockBorderWrapper" in sheet  # the box goes with the block (1.44's border wrapper, 1.56's layout wrapper), or it leaves a gap
     assert find(at, "radio", key="reader_replies_layout").value == "one"
     assert _draft_shown(block_for(at, "reader_replies_pick")) == (["Context-aware reading"], bodies[1])
 
@@ -437,7 +438,7 @@ def test_casebook_thread_so_far_is_its_own_block_right_before_the_compare_button
     i = next(i for i, n in enumerate(notes) if getattr(n, "key", None) == "reader_compare_replies_top")
     assert notes[i].type == "button"
     holder = notes[i - 1]
-    assert holder.type == "flex_container" and len(holder.children) == 1
+    assert isinstance(holder, Block) and len(holder.children) == 1  # a container: "vertical" in Streamlit 1.44, "flex_container" in 1.56
     (expander,) = direct(holder)
     assert expander.type == "expander" and expander.label == "Earlier in this thread (3 of 4 emails)"
     before = notes[:i - 1]

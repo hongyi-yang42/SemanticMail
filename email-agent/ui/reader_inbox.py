@@ -240,10 +240,14 @@ def render_reader_inbox() -> None:
     if display:
         shown = display[:MAX_ROWS]
         # Up to eight rows flow at their natural height (a wrapped row on a
-        # phone is two lines); longer lists scroll inside a fixed box.
-        # "content" is Streamlit's name for the natural height (None is
-        # rejected since 1.5x).
-        with st.container(key="sm-inbox-list", height="content" if len(shown) <= 8 else 8 * _ROW_PX, border=False):
+        # phone is two lines): no height argument at all, since Streamlit 1.44
+        # (the pinned version) takes only an int or None and 1.56 also
+        # "content". Longer lists scroll inside a fixed 8 * _ROW_PX = 400px box.
+        if len(shown) <= 8:
+            list_box = st.container(key="sm-inbox-list", border=False)
+        else:
+            list_box = st.container(key="sm-inbox-list", border=False, height=8 * _ROW_PX)
+        with list_box:
             for r in shown:
                 idx = int(r["_idx"])
                 if st.button(
