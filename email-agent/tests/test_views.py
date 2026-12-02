@@ -9,6 +9,7 @@ cache and local snapshot and any model client forbidden (``strict_network``).
 from __future__ import annotations
 
 import html
+import itertools
 import os
 import re
 from datetime import date
@@ -18,8 +19,16 @@ from streamlit.testing.v1.element_tree import Block
 
 from data.threads import THREAD_MAP
 from prompts.requests import resolve_draft
-from tests.conftest import block_for, direct, find
-from ui.components import cached_text
+from tests.conftest import (
+    block_for,
+    click_methods_tab,
+    click_nav,
+    direct,
+    find,
+    open_email,
+)
+from ui.ablation_tab import CONDITION_LABELS, observation_sentence
+from ui.components import NOT_PRECOMPUTED, cached_text
 from ui.draft_tab import _draft_text, parse_draft_result
 from ui.inbox_simulator import (
     DRAFT_AVAILABLE,
@@ -34,12 +43,18 @@ from ui.reader import _participants, case_title
 from ui.reader_casebook import (
     author_highlights,
     body_html,
+    gap_label,
+    header_notes,
     highlights_for,
+    is_multi_subject,
     locate,
     parse_date,
     quoted_spans,
+    relation_text,
     reply_gap_days,
     same_subject,
+    strip_subject_prefix,
+    timing_lines,
 )
 from ui.reader_inbox import (
     MAX_ROWS,
@@ -53,6 +68,12 @@ from ui.reader_inbox import (
     display_date,
     filter_rows,
     row_label,
+)
+from ui.reader_replies import (
+    VERIFIED_NOTES,
+    draft_html,
+    first_sentence,
+    verified_claims,
 )
 from ui.view_state import (
     CLASSIC,
@@ -68,6 +89,7 @@ from ui.view_state import (
 )
 
 THREAD_A = THREAD_MAP["Thread A: 师生推荐信"]
+THREAD_M = THREAD_MAP["Thread M: 战略性沉默"]
 THREAD_O = THREAD_MAP["Thread O: 纯信息交换"]
 LABEL_A = "Thread A · Recommendation Letter"
 LABEL_O = "Thread O · Information Exchange"
@@ -86,9 +108,10 @@ def _app(monkeypatch, view=None, runtime="public_demo"):
 
 
 def _plain(value: str) -> str:
-    """Markdown/HTML stripped, so assertions can be written as plain text."""
+    """Markdown/HTML stripped and entities decoded, so assertions can be
+    written as plain text."""
     value = re.sub(r"<[^>]+>", "", str(value or ""))
-    return value.replace("**", "").replace("&nbsp;", " ").replace("&middot;", "·")
+    return html.unescape(value).replace("\xa0", " ").replace("**", "").replace("&nbsp;", " ").replace("&middot;", "·")
 
 
 def _text(at) -> str:
@@ -162,20 +185,22 @@ def test_data_and_methods_sub_pages_map_both_ways_from_what_is_open_now(monkeypa
     remembered the other layout's last position instead of the current page
     would fail every assertion here."""
     at = _app(monkeypatch).run()
-    find(at, "radio", key="reader_page").set_value("methods").run()
-    find(at, "radio", key="reader_methods_tab").set_value("mailbox").run()
-    assert "Mailbox data" in _text(at) and "Dataset Overview" in _text(at)
+    click_nav(at, "methods")
+    assert "Choose case" in [b.label for b in at.selectbox]  # the conditions are about the case
+    click_methods_tab(at, "mailbox")
+    assert "Mailbox data" in _text(at) and "How much of the mailbox needs a careful reply?" in _text(at)
+    assert "Choose case" not in [b.label for b in at.selectbox]  # the mailbox is the whole snapshot: no case header
 
     # Mailbox data → the dashboard, although Classic was last on the Scenario Explorer (its default)
     find(at, "button", key="reader_view_switch").click().run()
     assert find(at, "radio", key="classic_mode").value == "data"
-    assert "Dataset Overview" in _text(at)
+    assert "Dataset Overview" in _text(at)  # Classic keeps its own dashboard
     # Classic moves on to Ablation: back in the Reader it must be the conditions, not the mailbox tab left there
     find(at, "radio", key="classic_mode").set_value("scenario").run()
     find(at, "radio", key="classic_section").set_value("ablation").run()
     find(at, "button", key="classic_view_switch").click().run()
-    assert find(at, "radio", key="reader_page").value == "methods"
-    assert find(at, "radio", key="reader_methods_tab").value == "conditions"
+    assert at.session_state["nav_reader_page"] == "methods"
+    assert at.session_state["nav_methods_tab"] == "conditions"
     assert "Three prompting conditions" in _text(at)
     # …and that tab, carried back, lands on Ablation
     find(at, "button", key="reader_view_switch").click().run()
@@ -185,18 +210,18 @@ def test_data_and_methods_sub_pages_map_both_ways_from_what_is_open_now(monkeypa
     # Classic moves on to the dashboard: back in the Reader it must be the mailbox tab, not the conditions tab left there
     find(at, "radio", key="classic_mode").set_value("data").run()
     find(at, "button", key="classic_view_switch").click().run()
-    assert find(at, "radio", key="reader_page").value == "methods"
-    assert find(at, "radio", key="reader_methods_tab").value == "mailbox"
+    assert at.session_state["nav_reader_page"] == "methods"
+    assert at.session_state["nav_methods_tab"] == "mailbox"
     assert "Mailbox data" in _text(at)
     # The reader picks the conditions while Classic still shows the dashboard: that is what must be carried back
-    find(at, "radio", key="reader_methods_tab").set_value("conditions").run()
+    click_methods_tab(at, "conditions")
     find(at, "button", key="reader_view_switch").click().run()
     assert find(at, "radio", key="classic_mode").value == "scenario"
     assert find(at, "radio", key="classic_section").value == "ablation"
     # …and the dashboard → Mailbox data → dashboard, round and round
     find(at, "radio", key="classic_mode").set_value("data").run()
     find(at, "button", key="classic_view_switch").click().run()
-    assert find(at, "radio", key="reader_methods_tab").value == "mailbox"
+    assert at.session_state["nav_methods_tab"] == "mailbox"
     find(at, "button", key="reader_view_switch").click().run()
     assert find(at, "radio", key="classic_mode").value == "data"
 
@@ -204,7 +229,7 @@ def test_data_and_methods_sub_pages_map_both_ways_from_what_is_open_now(monkeypa
 def test_default_layout_is_reader_and_classic_is_opt_in(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
     assert find(at, "button", key="reader_view_switch").label == "Use classic view"
-    assert find(at, "radio", key="reader_page").value == "case"
+    assert at.session_state["nav_reader_page"] == "case"
 
     at = _app(monkeypatch, view="classic").run()
     assert find(at, "button", key="classic_view_switch").label == "Use reader view"
@@ -235,7 +260,7 @@ def test_reading_position_travels_across_layouts(monkeypatch, strict_network):
     Classic section chosen there is what the Reader comes back to."""
     at = _app(monkeypatch).run()
     find(at, "selectbox", key="reader_case").select(LABEL_O).run()
-    find(at, "radio", key="reader_page").set_value("replies").run()
+    click_nav(at, "replies")
     assert "Replies to email 2" in _text(at)
     assert "Li Mei" in _text(at)
 
@@ -247,7 +272,7 @@ def test_reading_position_travels_across_layouts(monkeypatch, strict_network):
     find(at, "radio", key="classic_section").set_value("strategies").run()
     find(at, "button", key="classic_view_switch").click().run()
     assert find(at, "selectbox", key="reader_case").value == LABEL_O
-    assert find(at, "radio", key="reader_page").value == "detail"
+    assert at.session_state["nav_reader_page"] == "detail"
     assert "Reply strategies" in _text(at)
 
     find(at, "button", key="reader_view_switch").click().run()
@@ -259,19 +284,20 @@ def test_reading_position_travels_across_layouts(monkeypatch, strict_network):
     assert "Sure, happy to help!" in _text(at)
     find(at, "button", key="classic_view_switch").click().run()
     assert find(at, "selectbox", key="reader_case").value == LABEL_A
-    assert find(at, "radio", key="reader_page").value == "case"
-    assert find(at, "radio", key="reader_email").value == 4  # a new case opens on its last email
+    assert at.session_state["nav_reader_page"] == "case"
+    assert at.session_state["nav_email"] == 0  # a new case opens on its last email (0 = last)
     text = _text(at)
+    assert "Original email · 4 of 4" in text
     assert "I will review when I get a chance" in text and "Sure, happy to help!" in text
 
 
 def test_email_position_travels_across_layouts(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
-    find(at, "radio", key="reader_email").set_value(2).run()
+    open_email(at, 2)
     assert "Sure, happy to help!" in _text(at) and "Hi Li Wei!" in _text(at)
     find(at, "button", key="reader_view_switch").click().run()
     find(at, "button", key="classic_view_switch").click().run()
-    assert find(at, "radio", key="reader_email").value == 2
+    assert at.session_state["nav_email"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -346,49 +372,63 @@ def test_highlights_for_email_4_of_thread_a():
     assert '<mark class="sm-hl-soft">several deadlines</mark>' in html  # model-only quote: underline
     # no overlaps
     ordered = sorted(hs, key=lambda h: h.start)
-    assert all(a.end <= b.start for a, b in zip(ordered, ordered[1:]))
+    assert all(a.end <= b.start for a, b in itertools.pairwise(ordered))
 
 
-def test_casebook_renders_from_cache_and_follows_the_email_strip(monkeypatch, strict_network):
+def test_casebook_renders_from_cache_and_follows_the_thread_rows(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
     text = _text(at)
     assert "Request for Recommendation Letter" in text and "Jan 18, 2026" in text
     assert "Li Wei and Prof. Zhang · 4 messages · Power Asymmetry + Tone Cooling" in text
-    assert "Email 4 of 4" in text
+    assert "Original email · 4 of 4" in text
     assert "Replied 5 days after email 3" in text
-    assert "Model interpretation" in text and "Scenario notes" in text
+    assert "Model interpretation" in text and "Author notes" in text and "Scenario notes" not in text
     assert "Open email 2" in text
+    # the thread is a list of rows, the open one marked; the subject is the page title, so the
+    # rows carry the opening line instead
+    rows = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_email_row_")}
+    assert sorted(rows) == [f"reader_email_row_{p}" for p in (1, 2, 3, 4)]
+    assert rows["reader_email_row_4"].startswith("▶ 4 · Jan 18, 2026 · Prof. Zhang")
+    assert not rows["reader_email_row_3"].startswith("▶")
+    assert "Hi Li Wei!" in rows["reader_email_row_2"]
+    # the timing lines are computed from the dates: same day for the first reply, 5 days for the follow-up
+    timing = [b.label for b in at.button if (b.key or "").startswith("reader_timing_")]
+    assert any("0 days** to first reply" in t and "#1 Jan 6, 2026" in t for t in timing)
+    assert any("follow-up #3 answered in **5 days**" in t for t in timing)
     # the primary entry to the replies sits in the notes column, next to the email
     assert find(at, "button", key="reader_compare_replies_top").label == "Compare replies →"
 
     find(at, "button", key="reader_open_email_4_2").click().run()
-    assert find(at, "radio", key="reader_email").value == 2
+    assert at.session_state["nav_email"] == 2
     text = _text(at)
-    assert "Email 2 of 4" in text and "Jan 6, 2026" in text
+    assert "Original email · 2 of 4" in text and "Jan 6, 2026" in text
     assert "Sure, happy to help!" in text
-    assert "Earlier in this thread (1 of 4 emails)" in text
+    assert find(at, "button", key="reader_email_row_2").label.startswith("▶ ")
+    assert "the same day as email 1 (0 days)" in text
 
     # Thread O: no quotes to highlight, but the full email and its reading are there
     find(at, "selectbox", key="reader_case").select(LABEL_O).run()
-    assert find(at, "radio", key="reader_email").value == 2
+    assert at.session_state["nav_email"] == 0  # a new case opens on its last email
     text = _text(at)
+    assert "Original email · 2 of 2" in text
     assert "vpn-staging.nextera-tech.com" in text and "Model interpretation" in text
-    assert "Replied" not in text  # same-day exchange: no gap line
+    assert "the same day as email 1 (0 days)" in text  # a same-day exchange says so; 0 days is shown, not dropped
     assert not any(b.label.startswith("Open email") for b in at.button)
+    assert not any((b.key or "").startswith("reader_timing_") and "follow-up" in b.label for b in at.button)
 
 
 def test_compare_replies_button_opens_both_drafts_and_back(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
     find(at, "button", key="reader_compare_replies_top").click().run()
-    assert find(at, "radio", key="reader_page").value == "replies"
+    assert at.session_state["nav_reader_page"] == "replies"
     text = _text(at)
     assert "Literal reading" in text and "Context-aware reading" in text
     assert "Generated together in one DeepSeek request using the thread and its PIC analysis." in text
     assert "Generation conditions · PIC-conditioned" in text  # behind "Generation details"
     assert "I have prepared a bullet-point summary" in text  # kept as written, for the reader to judge
-    assert "Additional baseline — GPT-OSS 20B" in text
+    assert "Baseline from another model — GPT-OSS 20B" in text
     find(at, "button", key="reader_back_to_case").click().run()
-    assert find(at, "radio", key="reader_page").value == "case"
+    assert at.session_state["nav_reader_page"] == "case"
 
 
 @pytest.mark.parametrize(
@@ -404,7 +444,7 @@ def test_compare_replies_button_opens_both_drafts_and_back(monkeypatch, strict_n
 def test_replies_state_the_generation_condition_actually_cached(monkeypatch, strict_network, label, tier, baseline):
     at = _app(monkeypatch).run()
     find(at, "selectbox", key="reader_case").select(label).run()
-    find(at, "radio", key="reader_page").set_value("replies").run()
+    click_nav(at, "replies")
     text = _text(at)
     assert f"Generation conditions · {tier}" in text
     if tier == "PIC-conditioned":
@@ -412,7 +452,7 @@ def test_replies_state_the_generation_condition_actually_cached(monkeypatch, str
         assert "temperature 0.5" in text and "PIC analysis" in text
     else:
         assert "temperature 0.3" in text and "author-listed pragmatic signals" in text and "no PIC analysis" in text
-    assert ("Additional baseline — GPT-OSS 20B" in text) is baseline
+    assert ("Baseline from another model — GPT-OSS 20B" in text) is baseline
     assert ("No independent baseline is precomputed" in text) is not baseline
     assert "Literal reading" in text and "Context-aware reading" in text
 
@@ -428,7 +468,9 @@ def _draft_shown(block) -> tuple[list[str], str]:
     titles = [n.value[len("#### "):] for n in nodes if n.type == "markdown" and n.value.startswith("#### ")]
     body = nodes[i + 1].value
     assert body.startswith(_BODY_OPEN) and body.endswith("</div>"), body
-    return titles, html.unescape(body[len(_BODY_OPEN):-len("</div>")])
+    # a verified claim is marked in the draft (verbatim span); the text is compared without the marks
+    plain = re.sub(r"</?mark[^>]*>", "", body)
+    return titles, html.unescape(plain[len(_BODY_OPEN):-len("</div>")])
 
 
 def _titles(block) -> list[str]:
@@ -454,7 +496,7 @@ def test_replies_narrow_switcher_shows_the_chosen_draft_under_its_title(monkeypa
     bodies = [_draft_text(parsed["naive_draft"]), _draft_text(parsed["smart_draft"])]
 
     at = _app(monkeypatch).run()
-    find(at, "radio", key="reader_page").set_value("replies").run()
+    click_nav(at, "replies")
     layout = find(at, "radio", key="reader_replies_layout")
     assert layout.options == ["Both drafts", "One at a time"] and layout.value == "both"
     assert [n.type for n in direct(block_for(at, "reader_replies_layout"))] == ["radio"]
@@ -464,7 +506,7 @@ def test_replies_narrow_switcher_shows_the_chosen_draft_under_its_title(monkeypa
     assert sum("Generated together in one DeepSeek request" in c.value for c in at.caption) == 1
     assert [e.label for e in at.expander if e.label == "Generation details"] == ["Generation details"]
     assert _draft_shown(block_for(at, "reader_replies_pick")) == (["Literal reading"], bodies[0])
-    draft_columns = [col for col in at.columns if _titles(col)]
+    draft_columns = [col for col in at.columns if any(t in ("Literal reading", "Context-aware reading") for t in _titles(col))]
     assert [_titles(col) for col in draft_columns] == [["Literal reading"], ["Context-aware reading"]]
 
     find(at, "radio", key="reader_replies_pick").set_value(1).run()
@@ -490,52 +532,312 @@ def test_replies_narrow_switcher_shows_the_chosen_draft_under_its_title(monkeypa
     assert _override_sheets(at) == []
 
 
-def test_casebook_thread_so_far_is_its_own_block_right_before_the_compare_button(monkeypatch, strict_network):
-    """The narrow layout moves the thread-so-far below the Compare replies
-    button with a CSS ``order`` on the block that holds it (``ui/styles.py``);
-    the render order stays the one the desktop shows, and the history sits in
-    a block of its own directly before the button."""
+def test_casebook_notes_evidence_then_button_then_thread_list(monkeypatch, strict_network):
+    """In the notes column the evidence comes first — the paired wording, how
+    this email stands to the one before it, the timing lines — then the way
+    in to the replies, then the thread list (the email switcher). The render
+    order is the narrow-screen order, so no CSS ``order`` is involved."""
     at = _app(monkeypatch).run()
     notes = direct(block_for(at, "reader_compare_replies_top"))
     i = next(i for i, n in enumerate(notes) if getattr(n, "key", None) == "reader_compare_replies_top")
     assert notes[i].type == "button"
     holder = notes[i - 1]
-    assert isinstance(holder, Block) and len(holder.children) == 1  # a container: "vertical" in Streamlit 1.44, "flex_container" in 1.56
-    (expander,) = direct(holder)
-    assert expander.type == "expander" and expander.label == "Earlier in this thread (3 of 4 emails)"
+    assert isinstance(holder, Block)  # the timing rows sit in a container of their own, right before the button
+    assert {c.key for c in holder.children.values()} == {"reader_timing_1_2", "reader_timing_3_4"}
     before = notes[:i - 1]
     assert "Open email 2" in [b.label for b in before if b.type == "button"]  # the paired wording stays above
     assert not any(n.type == "expander" for n in before)
+    after = notes[i + 1:]
+    assert any(isinstance(n, Block) and any(getattr(c, "key", None) == "reader_email_row_1" for c in n.children.values()) for n in after)
+    assert at.session_state["nav_email"] == 0
+
+
+def test_multi_subject_case_is_titled_by_its_label_and_times_from_the_dates(monkeypatch, strict_network):
+    """Thread M carries two subjects. The page is titled by the scenario label,
+    the open email's subject sits above the email, and email 3 — a new request
+    sent a day after the travel approval — is never shown as a reply to email
+    2. The timing lines are the ones the source dates give: 1 day for the
+    travel request, 8 days from the hiring request to its first reply, 2 days
+    from the reminder to that reply."""
+    label_m = "Thread M · Strategic Silence"
+    at = _app(monkeypatch).run()
+    find(at, "selectbox", key="reader_case").select(label_m).run()
+    assert any(m.value == f"### {label_m}" for m in at.markdown)  # the label is the title, not an eyebrow
+    assert not any(c.value == label_m for c in at.caption)
+    text = _text(at)
+    assert "Ren Xia and Prof. Liang · 5 messages · Response Delay as Power Play" in text
+    assert "Original email · 5 of 5" in text
+    assert "#### Re: RA hiring — additional research assistant for summer project" in text  # the subject, above the email
+    assert find(at, "button", key="reader_compare_replies_top").label == "Compare replies →"
+
+    open_email(at, 3)
+    text = _text(at)
+    assert "Original email · 3 of 5" in text and "#### RA hiring — additional research assistant for summer project" in text
+    assert "New subject · sent 1 day after email 2, which it does not answer" in text
+    assert "Replied 1 day after email 2" not in text
+    assert find(at, "button", key="reader_compare_replies_top").label == "Compare replies to email 5 →"  # the drafts answer the last email
+    timing = [b.label for b in at.button if (b.key or "").startswith("reader_timing_")]
+    assert any("Conference travel budget — ACM SIGCHI 2026" in t and "**1 day** to first reply" in t and "#1 Mar 16, 2026 → #2 Mar 17, 2026" in t for t in timing)
+    assert any("RA hiring" in t and "**8 days** to first reply" in t and "#3 Mar 18, 2026 → #5 Mar 26, 2026" in t for t in timing)
+    assert any("RA hiring" in t and "follow-up #4 answered in **2 days**" in t and "#4 Mar 24, 2026 → #5 Mar 26, 2026" in t for t in timing)
+    rows = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_email_row_")}
+    assert "Conference travel budget" in rows["reader_email_row_1"] and "RA hiring" in rows["reader_email_row_3"]  # the two subjects are told apart
+    # a timing line opens the email the wait started from
+    find(at, "button", key="reader_timing_3_5").click().run()
+    assert at.session_state["nav_email"] == 3
+
+
+def test_header_shows_cc_and_what_changed_in_the_audience(monkeypatch, strict_network):
+    """Thread G: email 3 puts the manager on CC, email 4 is sent by him with the
+    original sender on CC. The header shows the CC lines and, derived from the
+    two headers alone, what changed since the previous email."""
+    label_g = "Thread G · CC Escalation"
+    at = _app(monkeypatch).run()
+    find(at, "selectbox", key="reader_case").select(label_g).run()
+    open_email(at, 2)
+    header = next(m.value for m in at.markdown if 'class="sm-email-meta"' in m.value)
+    assert "CC" not in header  # email 2 has no CC
+    open_email(at, 3)
+    header = next(m.value for m in at.markdown if 'class="sm-email-meta"' in m.value)
+    assert '<span class="sm-email-meta-key">CC</span> Ma Director' in header
+    assert "added since email 2" in header
+    open_email(at, 4)
+    header = next(m.value for m in at.markdown if 'class="sm-email-meta"' in m.value)
+    assert 'From</span> Ma Director' in header and "was CC on email 3" in header
+    assert 'CC</span> Zhang Wei' in header and "sent email 3" in header
+    assert "Replied the same day as email 3 (0 days)" in _text(at)
+    # the full addresses are there on demand, in the popover
+    assert any("madir@nextera-tech.com" in t.value for t in at.text)
+
+
+def _ext(risk=None, signals=None, tones=()):
+    """One condition's extracted fields in the shape ``_extract`` returns; all
+    ``None`` is what a condition with no cached result looks like."""
+    return {"risk": risk, "signals": signals, "composition": None, "tones": list(tones), "key_observation": None, "per_email": []}
+
+
+def test_observation_sentence_counts_each_metric_only_among_conditions_that_returned_it():
+    """A and C loaded, B missing: the tone sentence names the two conditions
+    that returned one (never "all"), the signal counts carry the condition
+    names, and a response without a per-email list is named apart while a
+    real 0 stays a 0."""
+    labels = CONDITION_LABELS
+    sentence = observation_sentence(
+        {"subtext": _ext("warning", 2, ["warm", "cool"]), "ablation_B_generic": _ext(), "ablation_C_no_analysis": _ext("caution", 4, ["warm", "cool"])},
+        labels,
+    )
+    assert sentence == (
+        "The same tone sequence from A · Full PIC and C · No framing; different overall risk (A · Full PIC WARNING, "
+        "C · No framing CAUTION); signal counts A · Full PIC 2 / C · No framing 4 (Gricean violations + indirect speech acts)."
+    )
+    assert not re.search(r"\ball\b", sentence.lower())  # never "all conditions" while one is missing
+    # B loaded but with no per-email list: named apart, not counted; A's real 0 is a count
+    sentence = observation_sentence(
+        {"subtext": _ext("warning", 0, ["warm"]), "ablation_B_generic": _ext("warning", None), "ablation_C_no_analysis": _ext("caution", 4, ["warm"])},
+        labels,
+    )
+    assert "signal counts A · Full PIC 0 / C · No framing 4; no per-email list from B · Generic" in sentence
+    assert "The same tone sequence from A · Full PIC and C · No framing" in sentence
+    # Everything loaded: counts in condition order, a real 0 kept
+    sentence = observation_sentence(
+        {"subtext": _ext("warning", 0, ["warm"]), "ablation_B_generic": _ext("warning", 9, ["warm"]), "ablation_C_no_analysis": _ext("caution", 5, ["warm"])},
+        labels,
+    )
+    assert "All three conditions return the same tone sequence" in sentence
+    assert "signal counts 0 / 9 / 5 in condition order" in sentence
+
+
+def test_observation_sentence_does_not_call_a_single_tone_sequence_agreement():
+    labels = CONDITION_LABELS
+    sentence = observation_sentence(
+        {"subtext": _ext("warning", 2, ["warm", "cool"]), "ablation_B_generic": _ext("warning", 0), "ablation_C_no_analysis": _ext("caution", 4)},
+        labels,
+    )
+    assert sentence.startswith("Only A · Full PIC returns a tone sequence (warm → cool);")
+    assert "same tone sequence" not in sentence
+    assert "different overall risk (A · Full PIC WARNING, B · Generic WARNING, C · No framing CAUTION)" in sentence
+    # no condition returned a tone sequence: nothing is said about tones
+    sentence = observation_sentence({"subtext": _ext("warning", 2), "ablation_B_generic": _ext("warning", 9), "ablation_C_no_analysis": _ext("caution", 5)}, labels)
+    assert "tone" not in sentence.lower() and sentence.startswith("Different overall risk")
+    assert observation_sentence({"subtext": _ext(), "ablation_B_generic": _ext(), "ablation_C_no_analysis": _ext()}, labels) == ""
+
+
+def test_conditions_page_with_the_middle_condition_missing(monkeypatch, strict_network):
+    """A and C cached, B not: the sentence and the table say so cell by cell
+    and never read B as a zero or as agreement."""
+    import ui.ablation_tab as ablation
+    from prompts.requests import ablation_requests
+
+    real = ablation.cached_text
+    b_request = ablation_requests(THREAD_A)[0]
+
+    def without_b(request):
+        return None if request.name == b_request.name else real(request)
+
+    monkeypatch.setattr(ablation, "cached_text", without_b)
+    at = _app(monkeypatch).run()
+    click_nav(at, "methods")
+    text = _text(at)
+    assert "signal counts A · Full PIC 5 / C · No framing 5" in text
+    assert "The same tone sequence from A · Full PIC and C · No framing" in text
+    assert "in condition order" not in text
+    table = next(m.value for m in at.markdown if '<table class="sm-compare">' in m.value)
+    assert table.count("Not precomputed</span>") == 4  # one per metric row, in B's column only
+    assert '<th>Pragmatic signals</th><td class="" data-label="A · Full PIC"><strong>5</strong>' in table
+    assert '<td class="sm-cell-missing" data-label="B · Generic"><span class="sm-missing">Not precomputed</span></td>' in table
+    assert 'data-label="C · No framing"><strong>5</strong>' in table
+
+
+def test_page_navigation_marks_the_open_page_in_its_label(monkeypatch, strict_network):
+    """Streamlit 1.44 buttons take no aria-current; the open page's button
+    carries the text marker instead, exactly one at a time, and it moves with
+    a keyboard press as with a click (both go through the same callback)."""
+    at = _app(monkeypatch).run()
+    nav = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_nav_")}
+    assert nav["reader_nav_case"] == "Casebook · current"
+    assert [k for k, v in nav.items() if v.endswith("· current")] == ["reader_nav_case"]
+    assert nav["reader_nav_replies"] == "Replies"  # the others carry nothing
+    click_nav(at, "replies")
+    nav = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_nav_")}
+    assert nav["reader_nav_replies"] == "Replies · current" and nav["reader_nav_case"] == "Casebook"
+    assert sum(v.endswith("· current") for v in nav.values()) == 1
+    click_nav(at, "methods")
+    nav = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_nav_")}
+    assert nav["reader_nav_methods"] == "Data & methods · current"
 
 
 def test_detail_and_methods_pages(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
-    find(at, "radio", key="reader_page").set_value("detail").run()
+    click_nav(at, "detail")
     text = _text(at)
-    assert "Thread overview" in text and "Reply strategies" in text and "At a glance" in text
+    assert "Thread detail" in text and "Reply strategies" in text and "At a glance" in text
+    assert "Deadlines the emails mention" in text and "February 15, 2026 — Write recommendation letter" in text and "as written in email 3" in text
+    assert "Thread overview" not in text
     find(at, "button", key="reader_detail_back").click().run()
-    assert find(at, "radio", key="reader_page").value == "case"
+    assert at.session_state["nav_reader_page"] == "case"
 
-    find(at, "radio", key="reader_page").set_value("methods").run()
-    assert find(at, "radio", key="reader_methods_tab").value == "conditions"
-    assert "Three prompting conditions" in _text(at) and "A · Full PIC" in _text(at)
-    find(at, "radio", key="reader_methods_tab").set_value("mailbox").run()
+    click_nav(at, "detail")
+    find(at, "button", key="reader_detail_compare").click().run()
+    assert at.session_state["nav_reader_page"] == "replies"
+
+    click_nav(at, "methods")
+    assert at.session_state["nav_methods_tab"] == "conditions"
     text = _text(at)
-    assert "Mailbox data" in text and "Dataset Overview" in text and "Contact Hall of Fame" in text
+    assert "Three prompting conditions" in text and "A · Full PIC" in text
+    assert '<table class="sm-compare">' in "".join(m.value for m in at.markdown)
+    click_methods_tab(at, "mailbox")
+    text = _text(at)
+    assert "Mailbox data" in text and "Most frequent contacts" in text and "How much of the mailbox needs a careful reply?" in text
+    assert "Dataset Overview" not in text and "Contact Hall of Fame" not in text
+    assert "401 emails" in text and "310 of 401" in text  # computed from the artifacts, denominators shown
+    assert not any(b.key in ("reader_methods_back", "reader_methods_replies", "reader_methods_detail") for b in at.button)
+    click_methods_tab(at, "conditions")
     find(at, "button", key="reader_methods_back").click().run()
-    assert find(at, "radio", key="reader_page").value == "case"
+    assert at.session_state["nav_reader_page"] == "case"
     # Classic's Ablation and Dashboard land on the corresponding Reader page and back
     find(at, "button", key="reader_view_switch").click().run()
     find(at, "radio", key="classic_section").set_value("ablation").run()
     find(at, "button", key="classic_view_switch").click().run()
-    assert find(at, "radio", key="reader_page").value == "methods"
+    assert at.session_state["nav_reader_page"] == "methods"
     find(at, "button", key="reader_view_switch").click().run()
     assert find(at, "radio", key="classic_section").value == "ablation"
     find(at, "radio", key="classic_mode").set_value("data").run()
     find(at, "button", key="classic_view_switch").click().run()
-    assert find(at, "radio", key="reader_page").value == "methods"
+    assert at.session_state["nav_reader_page"] == "methods"
     find(at, "button", key="reader_view_switch").click().run()
     assert find(at, "radio", key="classic_mode").value == "data"
+
+
+def test_replies_name_their_target_and_return_to_the_reading_position(monkeypatch, strict_network):
+    """A reader on email 3 of Thread M is told the drafts answer email 5. The
+    Replies page names that email (number, subject, sender) and quotes a line
+    of it; "View email 5" opens email 5; "Back to the email" returns to the
+    email the reader was on before entering the page — also when the page was
+    entered straight from the navigation."""
+    at = _app(monkeypatch).run()
+    find(at, "selectbox", key="reader_case").select("Thread M · Strategic Silence").run()
+    open_email(at, 3)
+    find(at, "button", key="reader_compare_replies_top").click().run()
+    assert at.session_state["nav_reader_page"] == "replies"
+    text = _text(at)
+    assert "Replies to email 5 · RA hiring — additional research assistant for summer project" in text
+    assert "Prof. Liang → Ren Xia · Mar 26, 2026" in text
+    assert "“Let's discuss when the semester starts.”" in text  # a line of the original, verbatim
+    assert "Let's discuss when the semester starts." in THREAD_M["messages"][4]["body"]
+    assert find(at, "button", key="reader_view_target").label == "View email 5"
+    find(at, "button", key="reader_back_to_case").click().run()
+    assert at.session_state["nav_reader_page"] == "case" and at.session_state["nav_email"] == 3
+    assert "Original email · 3 of 5" in _text(at)
+
+    click_nav(at, "replies")  # straight from the navigation, still on email 3
+    find(at, "button", key="reader_back_to_case").click().run()
+    assert at.session_state["nav_email"] == 3
+
+    click_nav(at, "replies")
+    find(at, "button", key="reader_view_target").click().run()
+    assert at.session_state["nav_reader_page"] == "case" and at.session_state["nav_email"] == 5
+    assert "Original email · 5 of 5" in _text(at)
+    assert first_sentence(THREAD_M["messages"][4]["body"]) == "Let's discuss when the semester starts."
+    assert first_sentence("Short.\n\n" + "x" * 30) == "x" * 30  # no sentence end: the line, cut
+
+
+def test_verified_notes_follow_the_draft_text_and_cite_the_emails():
+    """The verified notes exist for the cases checked by hand (M, A), attach to
+    the context-aware draft only, and are offered only while the claim is
+    still verbatim in the cached draft — a regenerated draft never carries a
+    note about wording it no longer has. What a note cites is in the emails;
+    what it flags is not."""
+    resolved = resolve_draft(THREAD_M, cached_text)
+    parsed = parse_draft_result(cached_text(resolved.request))
+    smart, naive = _draft_text(parsed["smart_draft"]), _draft_text(parsed["naive_draft"])
+    claims = verified_claims(THREAD_M, "smart_draft", smart)
+    assert [c["quote"] for c in claims] == [
+        "I have prepared a detailed budget justification and a timeline",
+        "a decision will be made by early April",
+    ]
+    assert verified_claims(THREAD_M, "naive_draft", naive) == []
+    assert verified_claims(THREAD_O, "smart_draft", smart) == []  # not a checked case
+    assert verified_claims(THREAD_M, "smart_draft", "Some other draft entirely.") == []
+    bodies = " ".join(m["body"] for m in THREAD_M["messages"])
+    assert "Happy to prepare a formal budget justification if needed." in bodies  # cited: an offer to prepare, not a prepared one
+    assert "Let's discuss when the semester starts." in bodies
+    assert "early April" not in bodies and "timeline" not in bodies  # flagged: new in the draft
+    assert set(VERIFIED_NOTES) == {"Thread M: 战略性沉默", "Thread A: 师生推荐信"}
+    marked = draft_html(smart, claims)
+    assert marked.count('<mark class="sm-hl">') == 2
+    assert "<mark class=\"sm-hl\">I have prepared a detailed budget justification and a timeline</mark>" in marked
+    assert draft_html(naive, []) == html.escape(naive)
+
+
+def test_replies_show_the_verified_note_beside_the_context_aware_draft(monkeypatch, strict_network):
+    at = _app(monkeypatch).run()
+    click_nav(at, "replies")
+    text = _text(at)
+    assert "Verified note · checked against emails 1–4 of this case" in text
+    assert "Email 3 lists the key points inside the email itself" in text
+    smart_cols = [col for col in at.columns if "Context-aware reading" in _titles(col)]
+    naive_cols = [col for col in at.columns if "Literal reading" in _titles(col)]
+    assert smart_cols and any("Verified note" in m.value for col in smart_cols for m in col.markdown)
+    assert naive_cols and not any("Verified note" in m.value for col in naive_cols for m in col.markdown)
+    assert any("<mark class=\"sm-hl\">I have prepared a bullet-point summary" in m.value for m in at.markdown)
+    find(at, "selectbox", key="reader_case").select("Thread B · Internship Follow-Up").run()  # not a checked case
+    assert "Verified note" not in _text(at)
+
+
+def test_true_negative_case_shows_safe_and_still_the_model_reading(monkeypatch, strict_network):
+    """Thread O is the routine exchange written as a control: the stored
+    analysis rates both emails SAFE yet still reads the closing offer as
+    friendly. The page shows that as a model reading of a low-risk email,
+    distinct from a missing result (which says so in other words); one case
+    is not turned into a rate."""
+    at = _app(monkeypatch).run()
+    find(at, "selectbox", key="reader_case").select(LABEL_O).run()
+    text = _text(at)
+    assert "Risk SAFE" in text and "Tone Warm" in text
+    assert "Li Mei is cooperative and willing to help." in text
+    assert "Signals in the wording" not in text  # no violation, no indirect act: nothing to list
+    assert "Author notes" in text and "True Negative" in text
+    assert NOT_PRECOMPUTED not in text
 
 
 # ---------------------------------------------------------------------------
@@ -578,12 +880,13 @@ def test_filter_rows_search_risk_and_sort():
     assert [r["_idx"] for r in filter_rows(rows, "", RISK_ANY, SORT_SUBJECT)] == [0, 4, 1, 3, 2, 5]
 
 
-def test_row_label_names_the_open_email_and_its_original_index():
+def test_row_label_leads_with_the_subject_and_ends_with_the_original_index():
     row = {"Subject": "SCE Negative CTC Claim", "From": "Williams, Robert C.", "Risk": "caution", "Email": "#397"}
     assert row_label(row, "2001-10-17T20:30:59+00:00", False) == (
-        "SCE Negative CTC Claim  ·  Williams, Robert C.  ·  17 Oct 2001  ·  caution  ·  #397"
+        "**SCE Negative CTC Claim** · Williams, Robert C. · 17 Oct 2001 · caution · #397"
     )
-    assert row_label(row, "2001-10-17T20:30:59+00:00", True).startswith("▶ ")
+    marked = row_label({"Subject": "Re: x *y*", "From": "A", "Risk": "safe", "Email": "#1"}, "2001-10-10", True)
+    assert marked.startswith("▶ ") and "**Re: x \\*y\\***" in marked and marked.endswith("#1")  # email text never formats the row
     assert display_date("not a date") == "not a date"
     assert display_date("") == ""
     assert MAX_ROWS == 60
@@ -600,6 +903,52 @@ def test_case_header_uses_the_thread_subject_as_title():
     assert same_subject("FW: Fwd: x", "x")
     assert not same_subject("VPN server address?", "Other")
     assert not same_subject("", "")
+    # which subject titles the page, and which emails are one conversation
+    assert strip_subject_prefix("FW: Re: Conference budget") == "Conference budget"
+    assert case_title(THREAD_M, "Thread M · Strategic Silence") == "Thread M · Strategic Silence"  # two subjects: the label
+    assert case_title({"messages": [{"subject": "Re: only replies here"}, {"subject": "Re: only replies here"}]}, "label") == "only replies here"
+    assert is_multi_subject(THREAD_M) and not is_multi_subject(THREAD_A)
+    assert not is_multi_subject({"messages": [{"subject": ""}]})  # a missing subject is no second conversation
+    assert not is_multi_subject(None)
+
+
+def test_timing_lines_and_header_notes_come_from_the_source_only():
+    """Thread M's dates: 1 day for the travel request, 8 days from the hiring
+    request to its first reply, 2 days from the reminder to that reply. A
+    missing date is unknown (never 0); a same-day reply is 0; a subject
+    nobody answered is one line saying so. The header notes compare two
+    headers and nothing else."""
+    gaps = timing_lines(THREAD_M["messages"])
+    assert [(g.start, g.end, g.days, g.end_kind) for g in gaps] == [(1, 2, 1, "first reply"), (3, 5, 8, "first reply"), (4, 5, 2, "reply")]
+    assert gaps[1].subject == "RA hiring — additional research assistant for summer project"  # the subject as written
+    assert "#3 Mar 18, 2026 → #5 Mar 26, 2026" in gap_label(gaps[1]) and "**8 days** to first reply" in gap_label(gaps[1])
+    unknown = timing_lines([{"subject": "s", "from": "A <a@x>", "date": ""}, {"subject": "Re: s", "from": "B <b@x>", "date": "Mar 2, 2026"}])
+    assert unknown[0].days is None and "unknown" in gap_label(unknown[0])
+    same_day = timing_lines(THREAD_O["messages"])
+    assert same_day[0].days == 0
+    unanswered = timing_lines([{"subject": "s", "from": "A <a@x>", "date": "Mar 1, 2026"}, {"subject": "Re: s", "from": "A <a@x>", "date": "Mar 3, 2026"}])
+    assert [(g.end, g.end_kind) for g in unanswered] == [(None, "none")] and "no reply" in gap_label(unanswered[0])
+
+    g = THREAD_MAP["Thread G: 抄送升级"]["messages"]
+    assert header_notes(g[1], g[0], 1) == {}  # nothing changed in the audience
+    assert header_notes(g[2], g[1], 2) == {"CC": "added since email 2"}
+    assert header_notes(g[3], g[2], 3) == {"CC": "sent email 3", "From": "was CC on email 3"}
+    assert header_notes(g[0], None, 0) == {}
+    # Each note is bound to the recipient it was derived from: Blair was already on CC,
+    # so only Drew is "added" — whichever order the CC line names them
+    prev_blair = {"from": "Ana <ana@x>", "to": "Bo <bo@x>", "cc": "Blair <blair@x>"}
+    assert header_notes({"cc": "Blair <blair@x>, Drew <drew@x>"}, prev_blair, 2) == {"CC": "Drew added since email 2"}
+    assert header_notes({"cc": "Drew <drew@x>, Blair <blair@x>"}, prev_blair, 2) == {"CC": "Drew added since email 2"}
+    assert header_notes({"cc": "Blair <blair@x>"}, prev_blair, 2) == {}  # nothing changed
+    two_new = header_notes({"cc": "Drew <drew@x>, Blair <blair@x>, Ewan <ewan@x>"}, prev_blair, 2)
+    assert two_new == {"CC": "Drew added since email 2; Ewan added since email 2"}
+    prev_bo = {"from": "Bo <bo@x>", "to": "Ana <ana@x>"}  # Bo sent the previous email and is now on CC
+    assert header_notes({"cc": "Bo <bo@x>, Drew <drew@x>"}, prev_bo, 4) == {"CC": "Bo sent email 4; Drew added since email 4"}
+    prev_ana = {"from": "Ana <ana@x>", "to": "Bo <bo@x>"}  # Bo was already on it (as To): moving to CC is not "added"
+    assert header_notes({"cc": "Bo <bo@x>, Drew <drew@x>"}, prev_ana, 4) == {"CC": "Drew added since email 4"}
+    assert relation_text(THREAD_M["messages"], 3).startswith("New subject · sent **1 day** after email 2")
+    assert relation_text(THREAD_M["messages"], 5) == "Replied **2 days** after email 4 (Mar 24, 2026 → Mar 26, 2026)"
+    assert relation_text(THREAD_M["messages"], 1) is None
 
 
 def test_detail_states_distinguish_available_skipped_and_missing():
@@ -645,37 +994,51 @@ def test_real_snapshot_negative_ctc_and_triage_only_record():
 
 
 def test_reader_inbox_search_select_and_layout_round_trip(monkeypatch, strict_network):
+    emails, _, _ = load_inbox()
     at = _app(monkeypatch).run()
-    find(at, "radio", key="reader_page").set_value("inbox").run()
-    assert "401 emails, 31 Aug 2001 to 22 Oct 2001" in _text(at)
-    assert "Email #400" in _text(at)  # newest by default
-    assert "Showing the first 60 of 401" in _text(at)  # the unfiltered list is capped, a search is not
+    click_nav(at, "inbox")
+    text = _text(at)
+    assert "401 emails · 31 Aug 2001 to 22 Oct 2001" in text
+    assert f"#### {emails[400]['subject']}" in [m.value for m in at.markdown]  # newest by default, titled by its subject
+    assert "#400 · " in text  # the internal index is a caption, not the title
+    assert "Showing the first 60 of 401" in text  # the unfiltered list is capped, a search is not
+    assert "Select a result" not in text
 
     find(at, "text_input", key="reader_inbox_q").set_value("Negative CTC").run()
     assert "4 of 401 emails matching" in _text(at)
     rows = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_inbox_row_")}
     assert sorted(rows) == [f"reader_inbox_row_{i}" for i in (331, 335, 395, 397)]
-    assert rows["reader_inbox_row_397"].endswith("#397") and rows["reader_inbox_row_331"].endswith("#331")
-    assert "Opened before this search" in _text(at)  # #400 is not among the four rows: stated, not silently swapped
+    assert rows["reader_inbox_row_397"].startswith("**SCE Negative CTC Claim**") and rows["reader_inbox_row_397"].endswith("#397")
+    assert rows["reader_inbox_row_331"].endswith("#331")
+    # #400 is not among the four rows: the detail gives way to a prompt, and the old detail is not shown
+    text = _text(at)
+    assert "Select a result to open it" in text and "Email #400 was open before this search and is not among the results" in text
+    assert "Message-ID" not in text and "Triage:" not in text
     assert not any(b.label.startswith("▶") for b in at.button)  # and no row pretends to be the open one
 
     # A row is opened by its button; the marker then follows that email through a re-sort.
     find(at, "button", key="reader_inbox_row_335").click().run()
-    assert "Email #335" in _text(at)
+    assert "#335 · Steffes, James D." in _text(at)
+    assert "#### RE: Negative CTC Issues" in [m.value for m in at.markdown]  # the subject is the detail title
     assert find(at, "button", key="reader_inbox_row_335").label.startswith("▶ ")
     find(at, "selectbox", key="reader_inbox_sort").set_value("oldest").run()
-    assert "Email #335" in _text(at)
+    assert "#335 · " in _text(at)
     assert find(at, "button", key="reader_inbox_row_335").label.startswith("▶ ")  # same email, new position
     assert not find(at, "button", key="reader_inbox_row_331").label.startswith("▶ ")
     find(at, "button", key="reader_inbox_row_331").click().run()
-    assert "Email #331" in _text(at) and "Triage: warning" in _text(at)
+    text = _text(at)
+    assert "#331 · " in text and "Triage: warning" in text and "retroactive determination" in text
 
     find(at, "selectbox", key="reader_inbox_sort").set_value("subject").run()
     find(at, "text_input", key="reader_inbox_q").set_value("zzz").run()
     assert "No email in the snapshot matches this search." in _text(at)
+    assert "Select a result to open it" in _text(at)  # the open email (#331) left the result set
     find(at, "button", key="reader_inbox_clear").click().run()
-    assert "401 of 401 emails" in _text(at)
+    text = _text(at)
+    assert "401 of 401 emails" in text
     assert find(at, "text_input", key="reader_inbox_q").value == ""
+    assert "#331 · " in text and "Triage: warning" in text  # the open position was kept; clearing the filter brings it back
+    assert "Select a result" not in text
 
     # The selection is shared with the Classic replay: #331 pulls the window back and says so.
     at.session_state["nav_inbox_idx"] = 331
@@ -685,25 +1048,49 @@ def test_reader_inbox_search_select_and_layout_round_trip(monkeypatch, strict_ne
     assert any(b.label.startswith("▶") and "Negative CTC Issues" in b.label for b in at.button)
     assert at.session_state.filtered_state["inbox_cursor"] == 331
     find(at, "button", key="classic_view_switch").click().run()
-    assert find(at, "radio", key="reader_page").value == "inbox"
-    assert "Email #331" in _text(at)
-    assert "Triage: warning" in _text(at)
+    assert at.session_state["nav_reader_page"] == "inbox"
+    text = _text(at)
+    assert "#331 · " in text and "Triage: warning" in text
+
+
+def test_reader_inbox_search_that_removes_the_open_email_keeps_it_for_the_classic_replay(monkeypatch, strict_network):
+    """From the placeholder (open email not in the results) the Classic replay
+    opens on that email: the open position is shared, never replaced by a
+    result."""
+    at = _app(monkeypatch).run()
+    click_nav(at, "inbox")
+    find(at, "text_input", key="reader_inbox_q").set_value("Negative CTC").run()
+    assert "Select a result to open it" in _text(at)
+    find(at, "button", key="reader_inbox_classic").click().run()
+    assert find(at, "radio", key="classic_mode").value == "inbox"
+    assert at.session_state["nav_inbox_idx"] == 400
+    assert find(at, "button", key="email_400").label.startswith("▶")
 
 
 def test_reader_inbox_shows_triage_only_record_from_fallback(monkeypatch, strict_network):
     at = _app(monkeypatch)
     at.session_state["nav_inbox_idx"] = 365
     at.run()
-    find(at, "radio", key="reader_page").set_value("inbox").run()
+    click_nav(at, "inbox")
     text = _text(at)
-    assert "Email #365" in text
+    assert "#365 · " in text  # inside the first 60 rows: shown like any other
+    assert "Select a result" not in text
     assert "Triage: safe" in text and "Deep analysis: not in the precomputed results" in text
     assert "none — triaged safe, no reply drafted by rule" in text
     assert "information_sharing" in text  # from triage_results.json, the only record for #365
     # and the same record drives the Classic reader header and its triage tab
-    find(at, "button", key="reader_view_switch").click().run()
+    find(at, "button", key="reader_inbox_classic").click().run()
     assert "RE: CA question on PX Credit" in _text(at)
     assert "information_sharing" in _text(at)
+
+    # An older email is in the unfiltered result set but beyond the 60 rows shown: still shown, with a note
+    at = _app(monkeypatch)
+    at.session_state["nav_inbox_idx"] = 100
+    at.run()
+    click_nav(at, "inbox")
+    text = _text(at)
+    assert "#100 · " in text and "beyond the rows shown above; narrow the search to reach it" in text
+    assert "Select a result" not in text
 
 
 def test_classic_inbox_still_replays_and_restores_its_window(monkeypatch, strict_network):

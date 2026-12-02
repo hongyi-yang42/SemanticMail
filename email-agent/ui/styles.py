@@ -55,10 +55,112 @@ def inject_styles() -> None:
             font-size: 0.85em;
             line-height: 1.5;
         }
+        .sm-email-meta div {
+            line-height: 1.5;
+        }
         .sm-email-meta-key {
             display: inline-block;
             min-width: 3.6em;
             opacity: 0.65;
+        }
+        /* What changed in the audience since the previous email (header notes) */
+        .sm-email-meta-note {
+            opacity: 0.7;
+        }
+
+        /* Which kind of material a block is: the email as sent, the model's
+           reading, the author's notes, a note verified against the emails.
+           A small label with a coloured bar — text always says which. */
+        .sm-kind {
+            font-size: 0.8em;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            line-height: 1.4;
+            padding-left: 0.5em;
+            border-left: 3px solid transparent;
+            margin: 0 0 0.3rem 0;
+        }
+        .sm-kind-source { border-color: transparent; opacity: 0.75; }
+        .sm-kind-model { border-color: var(--primary-color); }
+        .sm-kind-author { border-color: rgba(255, 213, 79, 0.8); }
+        .sm-kind-checked { border-color: #2e9e5b; }
+        .sm-note { opacity: 0.7; }
+        .sm-missing { font-style: italic; opacity: 0.7; }
+
+        /* Aligned comparison (Data & methods · prompting conditions): one
+           metric per row, one condition per column; a thin grid, no card
+           per condition, so the eye compares along a line on any width. */
+        table.sm-compare {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9em;
+            line-height: 1.45;
+            table-layout: fixed;
+            margin: 0.25rem 0 0.5rem 0;
+        }
+        table.sm-compare th, table.sm-compare td {
+            text-align: left;
+            vertical-align: top;
+            padding: 0.45rem 0.6rem;
+            border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+            overflow-wrap: anywhere;
+        }
+        table.sm-compare thead th {
+            font-weight: 600;
+            border-bottom: 1px solid rgba(128, 128, 128, 0.5);
+        }
+        table.sm-compare tbody th {
+            font-weight: 600;
+            width: 22%;
+        }
+        table.sm-compare td.sm-cell-missing { opacity: 0.8; }
+        /* Narrow screen: one block per metric, each value in front of its
+           condition name (from data-label), so the three stay comparable
+           without squeezing four columns into a phone. */
+        @media (max-width: 751.98px) {
+            table.sm-compare thead { display: none; }
+            table.sm-compare tbody, table.sm-compare tr, table.sm-compare tbody th, table.sm-compare td { display: block; }
+            table.sm-compare tr { padding: 0.5rem 0; border-bottom: 1px solid rgba(128, 128, 128, 0.35); }
+            table.sm-compare tbody th { width: auto; padding: 0 0 0.25rem 0; border: none; }
+            table.sm-compare td { display: flex; gap: 0.6rem; padding: 0.2rem 0; border: none; }
+            table.sm-compare td::before {
+                content: attr(data-label);
+                flex: 0 0 7.5rem;
+                font-weight: 600;
+                opacity: 0.85;
+            }
+        }
+
+        /* Counts with their denominators (Mailbox data) */
+        table.sm-counts {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9em;
+            line-height: 1.45;
+        }
+        table.sm-counts th, table.sm-counts td {
+            text-align: left;
+            vertical-align: top;
+            padding: 0.35rem 0.5rem 0.35rem 0;
+            border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+        }
+        table.sm-counts tbody th { font-weight: 500; width: 42%; }
+        table.sm-counts td.sm-count { font-weight: 600; font-size: 1.15em; white-space: nowrap; padding-right: 0.8rem; }
+        .sm-bars { margin: 0.2rem 0; }
+        .sm-bar {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            margin: 0.3rem 0;
+            font-size: 0.88em;
+            line-height: 1.5;
+        }
+        .sm-bar-label { flex: 0 0 9.5rem; }
+        .sm-bar-track { flex: 1 1 auto; height: 0.8rem; background: rgba(128, 128, 128, 0.18); border-radius: 3px; overflow: hidden; }
+        .sm-bar-fill { display: block; height: 100%; }
+        .sm-bar-value { flex: 0 0 auto; white-space: nowrap; }
+        @media (max-width: 751.98px) {
+            .sm-bar-label { flex-basis: 7rem; }
         }
 
         /* Wording that can be located in the original email: quotes from the
@@ -88,13 +190,21 @@ def inject_styles() -> None:
             margin: 0.15rem 0 0.4rem 0;
         }
 
-        /* Inbox Simulator: email-list rows read left-to-right. Streamlit does
-           not nest widgets inside markdown HTML, so the rule is scoped to the
-           keyed list container (`st.container(key="sm-inbox-list")`); it only
-           changes alignment, never visibility or size. */
-        .st-key-sm-inbox-list .stButton > button {
+        /* Row lists — the Enron results, the Casebook's thread list and timing
+           lines — read left-to-right. Streamlit does not nest widgets inside
+           markdown HTML, so the rule is scoped to the keyed list containers;
+           it only changes alignment, never visibility or size. */
+        .st-key-sm-inbox-list .stButton > button,
+        .st-key-sm-thread-list button,
+        .st-key-sm-timing button {
             text-align: left !important;
             justify-content: flex-start !important;
+        }
+        /* The rows are a list: the space between them is the list's, not a
+           paragraph gap. */
+        .st-key-sm-thread-list [data-testid="stElementContainer"],
+        .st-key-sm-timing [data-testid="stElementContainer"] {
+            margin-top: -0.4rem;
         }
 
         /* Streamlit columns never stack. A keyed column row may declare a
@@ -129,6 +239,50 @@ def inject_styles() -> None:
         }
         .st-key-sm-replies-wide [data-testid="stColumn"] {
             min-width: 20rem;
+        }
+        /* Enron inbox: results beside the reading area; when the two stop
+           fitting, the row wraps and the results stack above the detail.
+           Only the row's own two columns — a descendant selector would also
+           catch the filter columns inside the results and widen them. */
+        .st-key-sm-inbox > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(1) {
+            min-width: min(20rem, 100%);
+        }
+        .st-key-sm-inbox > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(2) {
+            min-width: min(24rem, 100%);
+        }
+        /* Button rows (the Reader pages, the Data & methods sub-pages, the
+           Thread detail actions, the inbox's placeholder actions): one button per column, each column only as
+           wide as its button, so the buttons pack from the left and the row
+           wraps on a narrow screen instead of squeezing five labels into one
+           line. Streamlit feeds each column's measured width back as a fixed
+           pixel width on the column's inner block and on the button's element
+           container; left alone that freezes whatever the first frame
+           measured, so both are released here too. */
+        .st-key-sm-page-nav [data-testid="stColumn"],
+        .st-key-sm-methods-nav [data-testid="stColumn"],
+        .st-key-sm-detail-actions [data-testid="stColumn"],
+        .st-key-sm-inbox-actions [data-testid="stColumn"] {
+            flex: 0 1 auto;
+            width: auto;
+            min-width: min-content;
+        }
+        .st-key-sm-page-nav [data-testid="stVerticalBlock"],
+        .st-key-sm-methods-nav [data-testid="stVerticalBlock"],
+        .st-key-sm-detail-actions [data-testid="stVerticalBlock"],
+        .st-key-sm-inbox-actions [data-testid="stVerticalBlock"] {
+            width: auto;
+        }
+        .st-key-sm-page-nav [data-testid="stElementContainer"],
+        .st-key-sm-methods-nav [data-testid="stElementContainer"],
+        .st-key-sm-detail-actions [data-testid="stElementContainer"],
+        .st-key-sm-inbox-actions [data-testid="stElementContainer"] {
+            width: auto !important;
+        }
+        .st-key-sm-page-nav button p,
+        .st-key-sm-methods-nav button p,
+        .st-key-sm-detail-actions button p,
+        .st-key-sm-inbox-actions button p {
+            white-space: nowrap;
         }
 
         </style>

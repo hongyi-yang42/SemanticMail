@@ -1,7 +1,8 @@
 """Reader layout — the default interface, written for someone seeing the
 project for the first time: pick a case, read the email, see what the model
 read into it, judge the replies. The Enron inbox and the data & methods pages
-hang off the same case selector. Only the selected page renders per run."""
+hang off the same page navigation; only the pages that are about a case show
+the case selector. Only the selected page renders per run."""
 
 from __future__ import annotations
 
@@ -11,20 +12,21 @@ import streamlit as st
 
 from data.scenario_labels import scenario_label
 from ui.components import escape, sender_name
-from ui.reader_casebook import render_casebook
+from ui.reader_casebook import is_multi_subject, render_casebook, thread_title_subject
 from ui.reader_detail import render_reader_detail
 from ui.reader_inbox import render_reader_inbox
-from ui.reader_methods import render_reader_methods
+from ui.reader_methods import methods_tab, render_reader_methods
 from ui.reader_replies import render_reader_replies
 from ui.topbar import render_topbar
 from ui.view_state import (
+    METHODS_MAILBOX,
     PASTE_CASE,
     READER_CASE,
     READER_DETAIL,
     READER_INBOX,
     READER_METHODS,
-    READER_PAGES,
     READER_PAGE_LABELS,
+    READER_PAGES,
     READER_REPLIES,
     case_for_label,
     case_options,
@@ -36,7 +38,6 @@ from ui.view_state import (
     set_reader_page,
     synced,
 )
-
 
 # ---------------------------------------------------------------------------
 # Widgets → canonical value
@@ -56,7 +57,7 @@ def _write_paste() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Case header: the thread subject as the title, the case label as an eyebrow,
+# Case header: the title, the one line of participants and counts, and
 # "Choose case" beside it
 # ---------------------------------------------------------------------------
 
@@ -76,11 +77,14 @@ def _participants(messages: list[dict]) -> str:
 
 
 def case_title(thread_data: Optional[dict], label: str) -> str:
-    """What the case is called on the page: the thread's subject when there is
-    one (what the reader reads), else the case label."""
+    """What the case is called on the page. A case under one subject is titled
+    by that subject (reply prefixes dropped); a case that carries several
+    subjects (Thread M) by its scenario label, the open email's subject then
+    sitting above the email itself."""
     messages = (thread_data or {}).get("messages") or []
-    subject = str(messages[0].get("subject") or "").strip() if messages else ""
-    return subject or label
+    if is_multi_subject(thread_data):
+        return label
+    return thread_title_subject(messages) or label
 
 
 def _render_case_header() -> None:
@@ -90,7 +94,7 @@ def _render_case_header() -> None:
     with st.container(key="sm-case-header"):
         title_col, pick_col = st.columns([3, 2], vertical_alignment="center")
         with pick_col:
-            st.selectbox("Choose case", options, index=options.index(expected), key="reader_case", on_change=_write_case)
+            st.selectbox("Choose case", options, key="reader_case", on_change=_write_case)
         with title_col:
             title = current_case()
             thread = current_thread_data()
@@ -100,7 +104,10 @@ def _render_case_header() -> None:
                 st.caption("Analysed ad hoc in local development; nothing is precomputed for it.")
                 return
             label = scenario_label(title)
-            st.caption(label)
+            # The label is the eyebrow only when the title is the subject; a
+            # multi-subject case is titled by the label itself.
+            if case_title(thread, label) != label:
+                st.caption(label)
             st.markdown(f"### {escape(case_title(thread, label))}")
             messages = thread.get("messages", []) if thread else []
             meta = " · ".join(part for part in (
@@ -118,7 +125,6 @@ def _render_paste_input() -> None:
     raw_email = st.text_area(
         "Paste raw email (with headers)",
         height=220,
-        value=pasted,
         key="reader_paste_input",
         on_change=_write_paste,
         help=(
@@ -132,18 +138,47 @@ def _render_paste_input() -> None:
         st.stop()
 
 
+#: Appended to the open page's button label; the marker a screen reader
+#: hears for the current page (no ``aria-current`` on Streamlit 1.44 buttons).
+CURRENT_MARKER = "· current"
+
+
+def nav_label(candidate: str, page: str) -> str:
+    """The label of one page-navigation button: the page name, with the
+    current-page marker when it is the open one."""
+    label = READER_PAGE_LABELS[candidate]
+    return f"{label} {CURRENT_MARKER}" if candidate == page else label
+
+
 def _render_page_nav(page: str) -> None:
-    synced("reader_page", page)
-    st.radio(
-        "Page",
-        READER_PAGES,
-        index=READER_PAGES.index(page),
-        format_func=lambda p: READER_PAGE_LABELS[p],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="reader_page",
-        on_change=_write_page,
-    )
+    """The one control that changes the Reader page: a native button per page,
+    the open one outlined and the others quiet, so the active state is visible
+    and every option is reached and pressed from the keyboard. The open
+    page's label also carries the text marker "· current": Streamlit 1.44's
+    button has no ``aria-current``, and the label is the one part of a button
+    a screen reader announces. The row wraps on a narrow screen
+    (``ui/styles.py``). Each button's callback writes the canonical page; the
+    row is rebuilt from the canonical page every run."""
+    with st.container(key="sm-page-nav"):
+        cols = st.columns(len(READER_PAGES))
+        for col, candidate in zip(cols, READER_PAGES):
+            with col:
+                st.button(
+                    nav_label(candidate, page),
+                    key=f"reader_nav_{candidate}",
+                    type="secondary" if candidate == page else "tertiary",
+                    use_container_width=True,
+                    on_click=set_reader_page,
+                    args=(candidate,),
+                )
+
+
+def is_case_page(page: str) -> bool:
+    """Whether the page is about the selected case (and so shows the case
+    header). Data & methods is about the case on its prompting-conditions
+    sub-page and about the whole mailbox on its mailbox sub-page; the Enron
+    inbox is the whole mailbox."""
+    return page not in (READER_INBOX,) and not (page == READER_METHODS and methods_tab() == METHODS_MAILBOX)
 
 
 # ---------------------------------------------------------------------------
@@ -156,9 +191,13 @@ def render_reader(view: str) -> None:
     render_topbar(view)
 
     page = reader_page()
+    _render_page_nav(page)
+
     if page == READER_INBOX:
-        _render_page_nav(page)
         render_reader_inbox()
+        return
+    if not is_case_page(page):  # Data & methods · Mailbox data: the whole mailbox, no case
+        render_reader_methods(None)
         return
 
     _render_case_header()
@@ -168,8 +207,6 @@ def render_reader(view: str) -> None:
     if thread_data is None:
         st.stop()
 
-    _render_page_nav(page)
-
     if page == READER_CASE:
         render_casebook(thread_data)
     elif page == READER_REPLIES:
@@ -178,3 +215,5 @@ def render_reader(view: str) -> None:
         render_reader_detail(thread_data)
     elif page == READER_METHODS:
         render_reader_methods(thread_data)
+    else:  # pragma: no cover — reader_page() only returns known pages
+        st.stop()

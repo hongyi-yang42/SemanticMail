@@ -189,8 +189,10 @@ def _render_inbox_list(emails, sim_cache, triage_map, selected_idx):
 # Right pane: email-client-style reader
 # ---------------------------------------------------------------------------
 
-def _render_email_reader(email_dict, triage):
-    """Render the selected email like an opened message in Gmail."""
+def _render_email_reader(email_dict, triage, show_subject=True):
+    """Render the selected email like an opened message in Gmail. The Reader
+    layout writes the subject as the page heading itself and passes
+    ``show_subject=False`` so it is not said twice."""
     sender_full = email_dict.get("from", "Unknown")
     sender_name = sender_full.split("<")[0].strip()
     sender_email = ""
@@ -203,17 +205,21 @@ def _render_email_reader(email_dict, triage):
     # No triage entry means the risk was never assessed — not "safe".
     risk = triage.get("risk_level") if triage else None
 
+    # Subject header (the Reader page supplies its own heading)
+    subject_header = (
+        '<div style="padding:16px 20px 8px 20px">'
+        '<div style="font-size:18px;font-weight:600;color:var(--text-color);line-height:1.3">'
+        f'{_esc(subject)}</div>'
+        '</div>'
+        if show_subject else ""
+    )
     st.markdown(
         f'<div style="'
         f'border:1px solid rgba(128,128,128,0.2);border-radius:8px;overflow:hidden;'
         f'margin-bottom:0;background:var(--secondary-background-color)">'
-        # Subject header
-        f'<div style="padding:16px 20px 8px 20px">'
-        f'<div style="font-size:18px;font-weight:600;color:var(--text-color);line-height:1.3">'
-        f'{_esc(subject)}</div>'
-        f'</div>'
+        + subject_header
         # Sender / date row
-        f'<div style="padding:4px 20px 12px 20px;display:flex;'
+        + f'<div style="padding:{"4px" if show_subject else "16px"} 20px 12px 20px;display:flex;'
         f'justify-content:space-between;align-items:baseline">'
         f'<div>'
         f'<span style="font-size:13px;font-weight:600;color:var(--text-color)">{_esc(sender_name)}</span>'

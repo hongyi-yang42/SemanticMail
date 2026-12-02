@@ -106,6 +106,21 @@ def find(at, kind: str, *, key=None, label=None):
                          f"{[(e.key, getattr(e, 'label', None)) for e in getattr(at, kind)]}")
 
 
+def click_nav(at, page: str) -> None:
+    """Open a Reader page through its navigation button and rerun."""
+    find(at, "button", key=f"reader_nav_{page}").click().run()
+
+
+def click_methods_tab(at, tab: str) -> None:
+    """Open a Data & methods sub-page through its button and rerun."""
+    find(at, "button", key=f"reader_methods_tab_{tab}").click().run()
+
+
+def open_email(at, pos: int) -> None:
+    """Open email ``pos`` (1-based) of the case through its thread row and rerun."""
+    find(at, "button", key=f"reader_email_row_{pos}").click().run()
+
+
 def block_for(at, key: str):
     """The innermost AppTest block whose direct children include the element
     with widget ``key``. A keyed ``st.container`` is not addressable by its key
