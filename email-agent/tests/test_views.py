@@ -27,6 +27,7 @@ from tests.conftest import (
     find,
     open_email,
 )
+from ui.ablation_tab import CONDITION_LABELS, observation_sentence
 from ui.components import NOT_PRECOMPUTED, cached_text
 from ui.draft_tab import _draft_text, parse_draft_result
 from ui.inbox_simulator import (
@@ -609,6 +610,102 @@ def test_header_shows_cc_and_what_changed_in_the_audience(monkeypatch, strict_ne
     assert any("madir@nextera-tech.com" in t.value for t in at.text)
 
 
+def _ext(risk=None, signals=None, tones=()):
+    """One condition's extracted fields in the shape ``_extract`` returns; all
+    ``None`` is what a condition with no cached result looks like."""
+    return {"risk": risk, "signals": signals, "composition": None, "tones": list(tones), "key_observation": None, "per_email": []}
+
+
+def test_observation_sentence_counts_each_metric_only_among_conditions_that_returned_it():
+    """A and C loaded, B missing: the tone sentence names the two conditions
+    that returned one (never "all"), the signal counts carry the condition
+    names, and a response without a per-email list is named apart while a
+    real 0 stays a 0."""
+    labels = CONDITION_LABELS
+    sentence = observation_sentence(
+        {"subtext": _ext("warning", 2, ["warm", "cool"]), "ablation_B_generic": _ext(), "ablation_C_no_analysis": _ext("caution", 4, ["warm", "cool"])},
+        labels,
+    )
+    assert sentence == (
+        "The same tone sequence from A · Full PIC and C · No framing; different overall risk (A · Full PIC WARNING, "
+        "C · No framing CAUTION); signal counts A · Full PIC 2 / C · No framing 4 (Gricean violations + indirect speech acts)."
+    )
+    assert not re.search(r"\ball\b", sentence.lower())  # never "all conditions" while one is missing
+    # B loaded but with no per-email list: named apart, not counted; A's real 0 is a count
+    sentence = observation_sentence(
+        {"subtext": _ext("warning", 0, ["warm"]), "ablation_B_generic": _ext("warning", None), "ablation_C_no_analysis": _ext("caution", 4, ["warm"])},
+        labels,
+    )
+    assert "signal counts A · Full PIC 0 / C · No framing 4; no per-email list from B · Generic" in sentence
+    assert "The same tone sequence from A · Full PIC and C · No framing" in sentence
+    # Everything loaded: counts in condition order, a real 0 kept
+    sentence = observation_sentence(
+        {"subtext": _ext("warning", 0, ["warm"]), "ablation_B_generic": _ext("warning", 9, ["warm"]), "ablation_C_no_analysis": _ext("caution", 5, ["warm"])},
+        labels,
+    )
+    assert "All three conditions return the same tone sequence" in sentence
+    assert "signal counts 0 / 9 / 5 in condition order" in sentence
+
+
+def test_observation_sentence_does_not_call_a_single_tone_sequence_agreement():
+    labels = CONDITION_LABELS
+    sentence = observation_sentence(
+        {"subtext": _ext("warning", 2, ["warm", "cool"]), "ablation_B_generic": _ext("warning", 0), "ablation_C_no_analysis": _ext("caution", 4)},
+        labels,
+    )
+    assert sentence.startswith("Only A · Full PIC returns a tone sequence (warm → cool);")
+    assert "same tone sequence" not in sentence
+    assert "different overall risk (A · Full PIC WARNING, B · Generic WARNING, C · No framing CAUTION)" in sentence
+    # no condition returned a tone sequence: nothing is said about tones
+    sentence = observation_sentence({"subtext": _ext("warning", 2), "ablation_B_generic": _ext("warning", 9), "ablation_C_no_analysis": _ext("caution", 5)}, labels)
+    assert "tone" not in sentence.lower() and sentence.startswith("Different overall risk")
+    assert observation_sentence({"subtext": _ext(), "ablation_B_generic": _ext(), "ablation_C_no_analysis": _ext()}, labels) == ""
+
+
+def test_conditions_page_with_the_middle_condition_missing(monkeypatch, strict_network):
+    """A and C cached, B not: the sentence and the table say so cell by cell
+    and never read B as a zero or as agreement."""
+    import ui.ablation_tab as ablation
+    from prompts.requests import ablation_requests
+
+    real = ablation.cached_text
+    b_request = ablation_requests(THREAD_A)[0]
+
+    def without_b(request):
+        return None if request.name == b_request.name else real(request)
+
+    monkeypatch.setattr(ablation, "cached_text", without_b)
+    at = _app(monkeypatch).run()
+    click_nav(at, "methods")
+    text = _text(at)
+    assert "signal counts A · Full PIC 5 / C · No framing 5" in text
+    assert "The same tone sequence from A · Full PIC and C · No framing" in text
+    assert "in condition order" not in text
+    table = next(m.value for m in at.markdown if '<table class="sm-compare">' in m.value)
+    assert table.count("Not precomputed</span>") == 4  # one per metric row, in B's column only
+    assert '<th>Pragmatic signals</th><td class="" data-label="A · Full PIC"><strong>5</strong>' in table
+    assert '<td class="sm-cell-missing" data-label="B · Generic"><span class="sm-missing">Not precomputed</span></td>' in table
+    assert 'data-label="C · No framing"><strong>5</strong>' in table
+
+
+def test_page_navigation_marks_the_open_page_in_its_label(monkeypatch, strict_network):
+    """Streamlit 1.44 buttons take no aria-current; the open page's button
+    carries the text marker instead, exactly one at a time, and it moves with
+    a keyboard press as with a click (both go through the same callback)."""
+    at = _app(monkeypatch).run()
+    nav = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_nav_")}
+    assert nav["reader_nav_case"] == "Casebook · current"
+    assert [k for k, v in nav.items() if v.endswith("· current")] == ["reader_nav_case"]
+    assert nav["reader_nav_replies"] == "Replies"  # the others carry nothing
+    click_nav(at, "replies")
+    nav = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_nav_")}
+    assert nav["reader_nav_replies"] == "Replies · current" and nav["reader_nav_case"] == "Casebook"
+    assert sum(v.endswith("· current") for v in nav.values()) == 1
+    click_nav(at, "methods")
+    nav = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_nav_")}
+    assert nav["reader_nav_methods"] == "Data & methods · current"
+
+
 def test_detail_and_methods_pages(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
     click_nav(at, "detail")
@@ -837,6 +934,18 @@ def test_timing_lines_and_header_notes_come_from_the_source_only():
     assert header_notes(g[2], g[1], 2) == {"CC": "added since email 2"}
     assert header_notes(g[3], g[2], 3) == {"CC": "sent email 3", "From": "was CC on email 3"}
     assert header_notes(g[0], None, 0) == {}
+    # Each note is bound to the recipient it was derived from: Blair was already on CC,
+    # so only Drew is "added" — whichever order the CC line names them
+    prev_blair = {"from": "Ana <ana@x>", "to": "Bo <bo@x>", "cc": "Blair <blair@x>"}
+    assert header_notes({"cc": "Blair <blair@x>, Drew <drew@x>"}, prev_blair, 2) == {"CC": "Drew added since email 2"}
+    assert header_notes({"cc": "Drew <drew@x>, Blair <blair@x>"}, prev_blair, 2) == {"CC": "Drew added since email 2"}
+    assert header_notes({"cc": "Blair <blair@x>"}, prev_blair, 2) == {}  # nothing changed
+    two_new = header_notes({"cc": "Drew <drew@x>, Blair <blair@x>, Ewan <ewan@x>"}, prev_blair, 2)
+    assert two_new == {"CC": "Drew added since email 2; Ewan added since email 2"}
+    prev_bo = {"from": "Bo <bo@x>", "to": "Ana <ana@x>"}  # Bo sent the previous email and is now on CC
+    assert header_notes({"cc": "Bo <bo@x>, Drew <drew@x>"}, prev_bo, 4) == {"CC": "Bo sent email 4; Drew added since email 4"}
+    prev_ana = {"from": "Ana <ana@x>", "to": "Bo <bo@x>"}  # Bo was already on it (as To): moving to CC is not "added"
+    assert header_notes({"cc": "Bo <bo@x>, Drew <drew@x>"}, prev_ana, 4) == {"CC": "Drew added since email 4"}
     assert relation_text(THREAD_M["messages"], 3).startswith("New subject · sent **1 day** after email 2")
     assert relation_text(THREAD_M["messages"], 5) == "Replied **2 days** after email 4 (Mar 24, 2026 → Mar 26, 2026)"
     assert relation_text(THREAD_M["messages"], 1) is None

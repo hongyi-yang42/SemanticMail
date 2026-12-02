@@ -488,7 +488,9 @@ def header_notes(msg: dict[str, Any], prev: Optional[dict[str, Any]], prev_pos: 
     """What changed in the audience since the previous email, from the two
     headers alone: a CC name that was not on the previous email at all
     ("added since email 2"), one that sent it, or a sender who was on CC.
-    Empty when nothing can be said."""
+    Each note is bound to the recipient it was derived from — a CC line of
+    "Blair, Drew" over a previous CC of "Blair" says Drew was added, whoever
+    comes first in the line. Empty when nothing can be said."""
     if not prev:
         return {}
     before = set(address_list(prev.get("from"))) | set(address_list(prev.get("to"))) | set(address_list(prev.get("cc")))
@@ -496,15 +498,19 @@ def header_notes(msg: dict[str, Any], prev: Optional[dict[str, Any]], prev_pos: 
     prev_cc = set(address_list(prev.get("cc")))
     notes: dict[str, str] = {}
     cc_names = address_list(msg.get("cc"))
-    cc_notes = []
+    pairs: list[tuple[str, str]] = []
     for name in cc_names:
         if name in prev_sender:
-            cc_notes.append(f"sent email {prev_pos}")
+            pairs.append((name, f"sent email {prev_pos}"))
         elif name not in before:
-            cc_notes.append(f"added since email {prev_pos}")
-    if cc_notes:
-        named = [f"{n} {note}" for n, note in zip(cc_names, cc_notes)] if len(cc_names) > 1 else cc_notes
-        notes["CC"] = "; ".join(named)
+            pairs.append((name, f"added since email {prev_pos}"))
+    if pairs:
+        # One name on the CC line: the note reads on its own ("added since
+        # email 2"). Several: every note names its recipient.
+        if len(cc_names) == 1:
+            notes["CC"] = "; ".join(note for _, note in pairs)
+        else:
+            notes["CC"] = "; ".join(f"{name} {note}" for name, note in pairs)
     from_notes = [f"was CC on email {prev_pos}" for name in address_list(msg.get("from")) if name in prev_cc]
     if from_notes:
         notes["From"] = "; ".join(from_notes)

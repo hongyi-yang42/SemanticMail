@@ -243,29 +243,69 @@ def _render_condition(label: str, note: str, raw: Optional[str], analysis: Optio
                 _render_per_email(ext["per_email"])
 
 
+_NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five"}
+
+
+def _number_word(n: int) -> str:
+    return _NUMBER_WORDS.get(n, str(n))
+
+
 def observation_sentence(extracts: dict[str, dict[str, Any]], labels: dict[str, str]) -> str:
-    """One sentence on what the loaded runs returned: whether the tone
-    sequences agree, the risk labels, the signal counts. Descriptive only —
-    one run per condition says nothing about quality or cause."""
+    """One sentence on what the loaded runs returned, metric by metric: the
+    tone sequences, the overall risk, the signal counts. Each metric counts
+    only the conditions that actually returned it, so a single tone
+    trajectory is never called agreement, a condition without data is not
+    covered by "all", a response with no per-email list is named rather than
+    counted, and a real 0 stays a 0. Descriptive only — one run per
+    condition says nothing about quality or cause."""
     loaded = [(labels.get(key, key), ext) for key, ext in extracts.items() if ext["risk"] or ext["tones"] or ext["signals"] is not None]
     if not loaded:
         return ""
     parts: list[str] = []
-    tone_sets = {tuple(ext["tones"]) for _, ext in loaded if ext["tones"]}
-    if len(tone_sets) > 1:
-        parts.append("The tone sequences differ between conditions")
-    elif len(tone_sets) == 1:
-        parts.append("All loaded conditions return the same tone sequence")
-    risks = [(label, ext["risk"]) for label, ext in loaded if ext["risk"]]
-    if risks:
-        if len({r for _, r in risks}) == 1:
-            parts.append(f"the same overall risk ({escape(risks[0][1].upper())})")
+
+    def join(names: list[str]) -> str:
+        return names[0] if len(names) == 1 else ", ".join(escape(n) for n in names[:-1]) + " and " + escape(names[-1])
+
+    # Tone trajectory — only among the conditions that returned one
+    with_tones = [(label, tuple(ext["tones"])) for label, ext in loaded if ext["tones"]]
+    if len(with_tones) >= 2:
+        if len({t for _, t in with_tones}) == 1:
+            if len(with_tones) == len(extracts):
+                parts.append(f"all {_number_word(len(with_tones))} conditions return the same tone sequence")
+            else:
+                parts.append(f"the same tone sequence from {join([label for label, _ in with_tones])}")
         else:
-            parts.append("different overall risk (" + ", ".join(f"{escape(label)} {escape(str(r).upper())}" for label, r in risks) + ")")
-    counts = [str(ext["signals"]) for _, ext in loaded if ext["signals"] is not None]
-    if counts:
-        parts.append("signal counts " + " / ".join(counts) + " in condition order (Gricean violations + indirect speech acts)")
-    return "; ".join(parts) + "."
+            parts.append("the tone sequences differ (" + "; ".join(f"{escape(label)}: {' → '.join(escape(t) for t in tones)}" for label, tones in with_tones) + ")")
+    elif len(with_tones) == 1:
+        label, tones = with_tones[0]
+        parts.append(f"only {escape(label)} returns a tone sequence ({' → '.join(escape(t) for t in tones)})")
+
+    # Overall risk — only among the conditions that returned one
+    with_risk = [(label, str(ext["risk"])) for label, ext in loaded if ext["risk"]]
+    if len(with_risk) >= 2:
+        if len({r for _, r in with_risk}) == 1:
+            if len(with_risk) == len(extracts):
+                parts.append(f"the same overall risk ({escape(with_risk[0][1].upper())})")
+            else:
+                parts.append(f"the same overall risk ({escape(with_risk[0][1].upper())}) from {join([label for label, _ in with_risk])}")
+        else:
+            parts.append("different overall risk (" + ", ".join(f"{escape(label)} {escape(r.upper())}" for label, r in with_risk) + ")")
+    elif len(with_risk) == 1:
+        parts.append(f"only {escape(with_risk[0][0])} returns an overall risk ({escape(with_risk[0][1].upper())})")
+
+    # Signal counts — a real 0 is a count; a response without a per-email list is named apart
+    with_counts = [(label, ext["signals"]) for label, ext in loaded if ext["signals"] is not None]
+    without = [label for label, ext in loaded if ext["signals"] is None]
+    if with_counts:
+        if len(with_counts) == len(extracts):
+            text = "signal counts " + " / ".join(str(v) for _, v in with_counts) + " in condition order"
+        else:
+            text = "signal counts " + " / ".join(f"{escape(label)} {v}" for label, v in with_counts)
+            if without:
+                text += "; no per-email list from " + join(without)
+        parts.append(text + " (Gricean violations + indirect speech acts)")
+    sentence = "; ".join(parts)
+    return sentence[:1].upper() + sentence[1:] + "."
 
 
 def _compare_table(raws: dict[str, Optional[str]], analyses: dict[str, Optional[dict[str, Any]]], extracts: dict[str, dict[str, Any]], labels: dict[str, str]) -> str:

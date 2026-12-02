@@ -138,18 +138,33 @@ def _render_paste_input() -> None:
         st.stop()
 
 
+#: Appended to the open page's button label; the marker a screen reader
+#: hears for the current page (no ``aria-current`` on Streamlit 1.44 buttons).
+CURRENT_MARKER = "· current"
+
+
+def nav_label(candidate: str, page: str) -> str:
+    """The label of one page-navigation button: the page name, with the
+    current-page marker when it is the open one."""
+    label = READER_PAGE_LABELS[candidate]
+    return f"{label} {CURRENT_MARKER}" if candidate == page else label
+
+
 def _render_page_nav(page: str) -> None:
     """The one control that changes the Reader page: a native button per page,
     the open one outlined and the others quiet, so the active state is visible
-    and every option is reached and pressed from the keyboard. The row wraps
-    on a narrow screen (``ui/styles.py``). Each button's callback writes the
-    canonical page; the row is rebuilt from the canonical page every run."""
+    and every option is reached and pressed from the keyboard. The open
+    page's label also carries the text marker "· current": Streamlit 1.44's
+    button has no ``aria-current``, and the label is the one part of a button
+    a screen reader announces. The row wraps on a narrow screen
+    (``ui/styles.py``). Each button's callback writes the canonical page; the
+    row is rebuilt from the canonical page every run."""
     with st.container(key="sm-page-nav"):
         cols = st.columns(len(READER_PAGES))
         for col, candidate in zip(cols, READER_PAGES):
             with col:
                 st.button(
-                    READER_PAGE_LABELS[candidate],
+                    nav_label(candidate, page),
                     key=f"reader_nav_{candidate}",
                     type="secondary" if candidate == page else "tertiary",
                     use_container_width=True,

@@ -72,8 +72,10 @@ the shared top row (`ui/topbar.py`). The layout is the only thing in the URL:
 selected email, Enron selection, pasted text, search text — lives in
 `st.session_state` under `nav_*` keys (`ui/view_state.py`), never in the URL.
 The Reader's page navigation is a row of native buttons (`reader_nav_<page>`;
-the open page `type="secondary"`, the others `tertiary`; the row wraps below
-its natural width) — not `st.segmented_control`, which AppTest on the pinned
+the open page `type="secondary"` and its label ending in the text marker
+"· current" — `reader.nav_label`; Streamlit 1.44 buttons take no
+`aria-current`, and the label is what a screen reader announces; the others
+`tertiary`; the row wraps below its natural width) — not `st.segmented_control`, which AppTest on the pinned
 Streamlit 1.44 cannot serialize for a single-select group (its
 `ButtonGroup._widget_state` iterates the value as a list), so any test run
 after the first click would raise. Widgets carry layout-specific keys
@@ -252,7 +254,12 @@ email analysis.
   verified notes (only where the claim is verbatim in the cached draft),
   generation conditions per cached tier and the optional baseline, the
   Thread detail's deadline evidence ("February 15, 2026 … as written in
-  email 3"), the aligned conditions table, the mailbox counts with their
+  email 3"), the aligned conditions table (and its observation sentence: per
+  metric only the conditions that returned it, a single tone sequence never
+  called agreement, a missing condition named, a real 0 kept), the CC notes
+  bound to the recipient they were derived from (Blair already on CC, "Blair,
+  Drew" next → only Drew added, either order), the current-page marker on
+  the open navigation button, the mailbox counts with their
   denominators, Enron row → original
   index under every sort (the marker follows the email through a re-sort),
   the placeholder when a search removes the open email (and that the
