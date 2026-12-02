@@ -176,6 +176,7 @@ def init_state() -> None:
     s.setdefault("nav_classic_mode", CLASSIC_SCENARIO)
     s.setdefault("nav_classic_section", "pic")
     s.setdefault("nav_email", 0)  # 0 → the case's last email
+    s.setdefault("nav_casebook_expanded", False)  # False → the default case opens on its first-visit page
     if s["nav_case"] not in THREAD_MAP and not (s["nav_case"] == PASTE_CASE and allows_paste()):
         s["nav_case"] = DEFAULT_CASE
         s["nav_email"] = 0
@@ -189,15 +190,36 @@ def allows_paste() -> bool:
     return _runtime() == RUNTIME_LOCAL_DEV
 
 
+def is_public_demo() -> bool:
+    """The deployed demo's runtime: cache-only, and the only runtime that
+    opens the default case on its first-visit page."""
+    from llm.cache import RUNTIME_PUBLIC_DEMO, _runtime
+
+    return _runtime() == RUNTIME_PUBLIC_DEMO
+
+
 def current_case() -> str:
     return st.session_state.get("nav_case", DEFAULT_CASE)
 
 
 def set_case(title: str) -> None:
-    """Change the case and drop the email position (it belongs to the old case)."""
+    """Change the case and drop the email position (it belongs to the old case)
+    and the first-visit state (the new case, and this one when it is chosen
+    again, opens on the example rather than on the thread the reader left)."""
     if st.session_state.get("nav_case") != title:
         st.session_state["nav_email"] = 0
+        st.session_state["nav_casebook_expanded"] = False
     st.session_state["nav_case"] = title
+
+
+def casebook_expanded() -> bool:
+    """Whether the reader has opened the full Casebook of the default case in
+    this session (``False`` → the case's first-visit page is shown instead)."""
+    return bool(st.session_state.get("nav_casebook_expanded", False))
+
+
+def set_casebook_expanded(value: bool) -> None:
+    st.session_state["nav_casebook_expanded"] = bool(value)
 
 
 def reader_page() -> str:

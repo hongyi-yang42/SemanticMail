@@ -26,6 +26,7 @@ from tests.conftest import (
     direct,
     find,
     open_email,
+    open_full_thread,
 )
 from ui.ablation_tab import CONDITION_LABELS, observation_sentence
 from ui.components import NOT_PRECOMPUTED, cached_text
@@ -55,6 +56,16 @@ from ui.reader_casebook import (
     same_subject,
     strip_subject_prefix,
     timing_lines,
+)
+from ui.reader_first_visit import (
+    EARLIER_TEXT,
+    HOW_LABEL,
+    MARK_TEXT,
+    SOURCE_LINE,
+    SOURCE_LINE_NARROW,
+    Story,
+    first_visit_story,
+    story_html,
 )
 from ui.reader_inbox import (
     MAX_ROWS,
@@ -185,6 +196,7 @@ def test_data_and_methods_sub_pages_map_both_ways_from_what_is_open_now(monkeypa
     remembered the other layout's last position instead of the current page
     would fail every assertion here."""
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     click_nav(at, "methods")
     assert "Choose case" in [b.label for b in at.selectbox]  # the conditions are about the case
     click_methods_tab(at, "mailbox")
@@ -286,6 +298,7 @@ def test_reading_position_travels_across_layouts(monkeypatch, strict_network):
     assert find(at, "selectbox", key="reader_case").value == LABEL_A
     assert at.session_state["nav_reader_page"] == "case"
     assert at.session_state["nav_email"] == 0  # a new case opens on its last email (0 = last)
+    open_full_thread(at)
     text = _text(at)
     assert "Original email · 4 of 4" in text
     assert "I will review when I get a chance" in text and "Sure, happy to help!" in text
@@ -293,6 +306,7 @@ def test_reading_position_travels_across_layouts(monkeypatch, strict_network):
 
 def test_email_position_travels_across_layouts(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     open_email(at, 2)
     assert "Sure, happy to help!" in _text(at) and "Hi Li Wei!" in _text(at)
     find(at, "button", key="reader_view_switch").click().run()
@@ -377,6 +391,7 @@ def test_highlights_for_email_4_of_thread_a():
 
 def test_casebook_renders_from_cache_and_follows_the_thread_rows(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     text = _text(at)
     assert "Request for Recommendation Letter" in text and "Jan 18, 2026" in text
     assert "Li Wei and Prof. Zhang · 4 messages · Power Asymmetry + Tone Cooling" in text
@@ -419,6 +434,7 @@ def test_casebook_renders_from_cache_and_follows_the_thread_rows(monkeypatch, st
 
 def test_compare_replies_button_opens_both_drafts_and_back(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     find(at, "button", key="reader_compare_replies_top").click().run()
     assert at.session_state["nav_reader_page"] == "replies"
     text = _text(at)
@@ -444,6 +460,7 @@ def test_compare_replies_button_opens_both_drafts_and_back(monkeypatch, strict_n
 def test_replies_state_the_generation_condition_actually_cached(monkeypatch, strict_network, label, tier, baseline):
     at = _app(monkeypatch).run()
     find(at, "selectbox", key="reader_case").select(label).run()
+    open_full_thread(at)
     click_nav(at, "replies")
     text = _text(at)
     assert f"Generation conditions · {tier}" in text
@@ -496,6 +513,7 @@ def test_replies_narrow_switcher_shows_the_chosen_draft_under_its_title(monkeypa
     bodies = [_draft_text(parsed["naive_draft"]), _draft_text(parsed["smart_draft"])]
 
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     click_nav(at, "replies")
     layout = find(at, "radio", key="reader_replies_layout")
     assert layout.options == ["Both drafts", "One at a time"] and layout.value == "both"
@@ -538,6 +556,7 @@ def test_casebook_notes_evidence_then_button_then_thread_list(monkeypatch, stric
     in to the replies, then the thread list (the email switcher). The render
     order is the narrow-screen order, so no CSS ``order`` is involved."""
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     notes = direct(block_for(at, "reader_compare_replies_top"))
     i = next(i for i, n in enumerate(notes) if getattr(n, "key", None) == "reader_compare_replies_top")
     assert notes[i].type == "button"
@@ -676,6 +695,7 @@ def test_conditions_page_with_the_middle_condition_missing(monkeypatch, strict_n
 
     monkeypatch.setattr(ablation, "cached_text", without_b)
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     click_nav(at, "methods")
     text = _text(at)
     assert "signal counts A · Full PIC 5 / C · No framing 5" in text
@@ -693,6 +713,7 @@ def test_page_navigation_marks_the_open_page_in_its_label(monkeypatch, strict_ne
     carries the text marker instead, exactly one at a time, and it moves with
     a keyboard press as with a click (both go through the same callback)."""
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     nav = {b.key: b.label for b in at.button if (b.key or "").startswith("reader_nav_")}
     assert nav["reader_nav_case"] == "Casebook · current"
     assert [k for k, v in nav.items() if v.endswith("· current")] == ["reader_nav_case"]
@@ -708,6 +729,7 @@ def test_page_navigation_marks_the_open_page_in_its_label(monkeypatch, strict_ne
 
 def test_detail_and_methods_pages(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     click_nav(at, "detail")
     text = _text(at)
     assert "Thread detail" in text and "Reply strategies" in text and "At a glance" in text
@@ -811,6 +833,7 @@ def test_verified_notes_follow_the_draft_text_and_cite_the_emails():
 
 def test_replies_show_the_verified_note_beside_the_context_aware_draft(monkeypatch, strict_network):
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     click_nav(at, "replies")
     text = _text(at)
     assert "Verified note · checked against emails 1–4 of this case" in text
@@ -996,6 +1019,7 @@ def test_real_snapshot_negative_ctc_and_triage_only_record():
 def test_reader_inbox_search_select_and_layout_round_trip(monkeypatch, strict_network):
     emails, _, _ = load_inbox()
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     click_nav(at, "inbox")
     text = _text(at)
     assert "401 emails · 31 Aug 2001 to 22 Oct 2001" in text
@@ -1058,6 +1082,7 @@ def test_reader_inbox_search_that_removes_the_open_email_keeps_it_for_the_classi
     opens on that email: the open position is shared, never replaced by a
     result."""
     at = _app(monkeypatch).run()
+    open_full_thread(at)
     click_nav(at, "inbox")
     find(at, "text_input", key="reader_inbox_q").set_value("Negative CTC").run()
     assert "Select a result to open it" in _text(at)
@@ -1071,6 +1096,7 @@ def test_reader_inbox_shows_triage_only_record_from_fallback(monkeypatch, strict
     at = _app(monkeypatch)
     at.session_state["nav_inbox_idx"] = 365
     at.run()
+    open_full_thread(at)
     click_nav(at, "inbox")
     text = _text(at)
     assert "#365 · " in text  # inside the first 60 rows: shown like any other
@@ -1087,6 +1113,7 @@ def test_reader_inbox_shows_triage_only_record_from_fallback(monkeypatch, strict
     at = _app(monkeypatch)
     at.session_state["nav_inbox_idx"] = 100
     at.run()
+    open_full_thread(at)
     click_nav(at, "inbox")
     text = _text(at)
     assert "#100 · " in text and "beyond the rows shown above; narrow the search to reach it" in text
@@ -1153,3 +1180,216 @@ def test_paste_option_in_local_dev_keeps_the_text_across_layouts(monkeypatch, tm
     assert "Could you send me the slides" in _text(at)
     assert "pasted" not in " ".join(at.query_params.keys())  # personal input never reaches the URL
     assert mock_network["deepseek"] == 0
+
+
+# ---------------------------------------------------------------------------
+# First-visit page — the landing screen of the default case (ui/reader_first_visit.py)
+# ---------------------------------------------------------------------------
+
+
+def _first_visit(at) -> bool:
+    """Whether the first-visit page is what rendered."""
+    return any('class="sm-fv-headline"' in m.value for m in at.markdown)
+
+
+def test_first_visit_story_is_read_from_the_thread_and_marks_the_authors_pair():
+    """The story comes from the thread alone: the last email and the span the
+    author's signal list paired with email 2's wording — matched by source and
+    text, never by position (the greeting shift lands on the same email) — the
+    full stop taken in only because it is the next character. Another case, or
+    no thread, yields nothing and the Reader falls back to its ordinary page."""
+    story = first_visit_story(THREAD_A)
+    assert story is not None
+    assert story.subject == "Request for Recommendation Letter" and story.n_messages == 4
+    assert (story.sender, story.recipients, story.date) == ("Prof. Zhang", "Li Wei", "Jan 18, 2026")
+    assert story.marked == MARK_TEXT + "." and story.body[story.mark_start:story.mark_end] == story.marked
+    assert story.body[story.mark_end] == " "  # the rest of the paragraph follows the marked sentence
+    assert (story.earlier_text, story.earlier_pos, story.earlier_date, story.earlier_sender) == (
+        "Sure, happy to help!", 2, "Jan 6", "Prof. Zhang",
+    )
+    assert EARLIER_TEXT in THREAD_A["messages"][1]["body"]  # the pairing traces back to the thread
+    assert first_visit_story(THREAD_MAP["Thread B: 实习跟进"]) is None and first_visit_story(THREAD_O) is None
+    assert first_visit_story(None) is None and first_visit_story({}) is None
+    assert first_visit_story({**THREAD_A, "pragmatic_signals": []}) is None  # no signal list, no pair
+
+    page = story_html(story)
+    assert page.count("<mark") == 1
+    assert '<mark class="sm-fv-mark">I will review when I get a chance.</mark><br>I have several deadlines' in page
+    assert "Hi Li Wei" not in page  # the greeting shift is the Casebook's to show, not this page's
+    assert page.count("&ldquo;Sure, happy to help!&rdquo;") == 2  # one aside per layout; the stylesheet picks one
+    assert "Prof. Zhang → Li Wei &middot; Jan 18, 2026" in page and "Jan 6 &middot; Prof. Zhang" in page
+    assert "Jan 6 &middot; Earlier reply" in page
+    assert "The professor sounded ready to help on Jan 6. The latest reply leaves the timing open." in page
+    assert "The latest reply leaves the timing open." in page
+    # everything from the data is escaped
+    hostile = Story(subject="<b>Subject</b>", sender="A <a@x>", recipients="B & Co <b@x>", date="Jan 1, 2026",
+                    body="Hi,\n\n<script>x</script>.\n\nA", mark_start=5, mark_end=24, earlier_text="<i>Earlier</i>",
+                    earlier_pos=2, earlier_date="Jan 1", earlier_sender="A <a@x>", n_messages=2)
+    page = story_html(hostile)
+    assert "&lt;b&gt;Subject&lt;/b&gt;" in page and "<b>" not in page
+    assert "&lt;script&gt;x&lt;/script&gt;." in page and "<script>" not in page
+    assert "&ldquo;&lt;i&gt;Earlier&lt;/i&gt;&rdquo;" in page
+
+
+def test_first_visit_page_opens_the_public_demo_on_the_default_case(monkeypatch, strict_network):
+    """public_demo, the Casebook page, the default case on its last email, its
+    full Casebook not yet opened: the page shows the email and its pair, one
+    primary action, and none of the ordinary Reader chrome (no page
+    navigation, no case header, no Casebook buttons, nothing read from the
+    cache). Other runtimes and the Classic deep link never see it."""
+    at = _app(monkeypatch).run()
+    assert _first_visit(at) and not at.exception
+    assert at.session_state["nav_casebook_expanded"] is False and at.session_state["nav_email"] == 0
+    text = _text(at)
+    assert "Would you follow up?" in text and "Read one email, then compare two ways to reply." in text
+    assert "Request for Recommendation Letter" in text and "Prof. Zhang → Li Wei · Jan 18, 2026" in text
+    assert "Li Wei," in text and "I will review when I get a chance." in text
+    assert "I have several deadlines coming up so I need to prioritize accordingly." in text and "Prof. Zhang" in text
+    assert "“Sure, happy to help!”" in text and "Jan 6 · Prof. Zhang" in text
+    assert "The earlier reply" in text and "What may have changed" in text
+    assert "The professor sounded ready to help on Jan 6. The latest reply leaves the timing open." in text
+    story = next(m.value for m in at.markdown if 'class="sm-fv-story"' in m.value)
+    assert story.count("<mark") == 1 and '<mark class="sm-fv-mark">I will review when I get a chance.</mark>' in story
+    assert "Hi Li Wei" not in story
+    buttons = {b.key: b.label for b in at.button}
+    assert buttons["reader_first_compare"] == "Compare two replies →"
+    assert buttons["reader_first_full_thread"] == "View full thread (4)"
+    assert buttons["reader_view_switch"] == "Use classic view"
+    assert {buttons["reader_first_inbox_top"], buttons["reader_first_methods_top"]} == {"Enron inbox", "Methods"}
+    assert {buttons["reader_first_inbox_foot"], buttons["reader_first_methods_foot"]} == {"Enron inbox", "Methods"}
+    assert len(buttons) == 7
+    assert not any((k or "").startswith("reader_nav_") for k in buttons)
+    assert not {"reader_compare_replies_top", "reader_compare_replies", "reader_thread_detail"} & set(buttons)
+    assert not any((k or "").startswith("reader_email_row_") for k in buttons)
+    assert "Original email · 4 of 4" not in text and "Model interpretation" not in text
+    assert [e.label for e in at.expander] == [HOW_LABEL]
+    assert SOURCE_LINE in text and SOURCE_LINE_NARROW in text
+    assert "constructed by the data authors" in " ".join(m.value for m in at.markdown)  # the disclosure's text
+    assert [s.key for s in at.selectbox] == ["reader_case"] and at.selectbox[0].label == "Choose case"  # inside "Browse cases"
+
+    at = _app(monkeypatch, runtime="local_dev").run()
+    assert not _first_visit(at) and find(at, "button", key="reader_nav_case").label == "Casebook · current"
+    at = _app(monkeypatch, runtime="cli_warmer").run()
+    assert not _first_visit(at) and "Original email · 4 of 4" in _text(at)
+    at = _app(monkeypatch, view="classic").run()
+    assert find(at, "button", key="classic_view_switch").label == "Use reader view" and not _first_visit(at)
+
+
+def test_first_visit_compare_opens_the_replies_and_back_returns_to_the_example(monkeypatch, strict_network):
+    """The primary action only changes the page; "Back to the email" on the
+    Replies page returns to the example, which was never expanded."""
+    at = _app(monkeypatch).run()
+    find(at, "button", key="reader_first_compare").click().run()
+    assert at.session_state["nav_reader_page"] == "replies" and at.session_state["nav_casebook_expanded"] is False
+    text = _text(at)
+    assert "Replies to email 4 · Request for Recommendation Letter" in text
+    assert "“I will review when I get a chance.”" in text  # a line of the email the drafts answer
+    assert "Literal reading" in text and "Context-aware reading" in text
+    find(at, "button", key="reader_back_to_case").click().run()
+    assert _first_visit(at) and at.session_state["nav_reader_page"] == "case" and at.session_state["nav_email"] == 0
+
+
+def test_view_full_thread_opens_the_casebook_and_back_to_the_example_returns(monkeypatch, strict_network):
+    """"View full thread (4)" keeps the page on the Casebook and marks it
+    expanded: the next run is the ordinary Casebook on email 4, with the page
+    navigation, the case header's selector and a low-weight way back. The
+    reader reads email 2, compares (the drafts answer email 4), returns to
+    email 2, and goes back to the example, which is reset to the last email."""
+    at = _app(monkeypatch).run()
+    find(at, "button", key="reader_first_full_thread").click().run()
+    assert at.session_state["nav_casebook_expanded"] is True and at.session_state["nav_reader_page"] == "case"
+    assert not _first_visit(at)
+    assert find(at, "button", key="reader_nav_case").label == "Casebook · current"
+    text = _text(at)
+    assert "Original email · 4 of 4" in text and "Model interpretation" in text and "Author notes" in text
+    assert find(at, "selectbox", key="reader_case").value == LABEL_A  # the header's selector carries the same key
+    assert find(at, "button", key="reader_back_to_example").label == "Back to the example"
+    open_email(at, 2)
+    text = _text(at)
+    assert "Original email · 2 of 4" in text and "Hi Li Wei!" in text
+    assert find(at, "button", key="reader_compare_replies_top").label == "Compare replies to email 4 →"
+    find(at, "button", key="reader_compare_replies_top").click().run()
+    assert "Replies to email 4" in _text(at)
+    find(at, "button", key="reader_back_to_case").click().run()
+    assert at.session_state["nav_email"] == 2 and "Original email · 2 of 4" in _text(at)  # still the full Casebook
+    assert find(at, "button", key="reader_back_to_example").label == "Back to the example"
+    find(at, "button", key="reader_back_to_example").click().run()
+    assert _first_visit(at) and at.session_state["nav_casebook_expanded"] is False and at.session_state["nav_email"] == 0
+
+
+def test_changing_the_case_resets_the_example(monkeypatch, strict_network):
+    """Another case has no example to go back to; choosing the default case
+    again opens the example afresh — from the header's selector and from the
+    example's own "Browse cases" alike."""
+    at = _app(monkeypatch).run()
+    open_full_thread(at)
+    find(at, "selectbox", key="reader_case").select("Thread M · Strategic Silence").run()
+    assert at.session_state["nav_casebook_expanded"] is False and at.session_state["nav_email"] == 0
+    assert not any(b.key == "reader_back_to_example" for b in at.button)
+    assert "Original email · 5 of 5" in _text(at)
+    find(at, "selectbox", key="reader_case").select(LABEL_A).run()
+    assert _first_visit(at)
+
+    at = _app(monkeypatch).run()
+    find(at, "selectbox", key="reader_case").select("Thread G · CC Escalation").run()  # inside "Browse cases"
+    assert not _first_visit(at) and "Original email · 4 of 4" in _text(at)
+    open_email(at, 3)
+    header = next(m.value for m in at.markdown if 'class="sm-email-meta"' in m.value)
+    assert "added since email 2" in header
+    find(at, "selectbox", key="reader_case").select(LABEL_A).run()
+    assert _first_visit(at) and at.session_state["nav_email"] == 0
+
+
+def test_first_visit_entries_reach_inbox_methods_and_classic(monkeypatch, strict_network):
+    """The Enron inbox and Data & methods open from the brand bar's entries and
+    from the footer's (the stylesheet shows one pair per width); coming back
+    to the Casebook page lands on the example. The Classic round trip keeps
+    the session, and the expanded state survives it."""
+    at = _app(monkeypatch).run()
+    find(at, "button", key="reader_first_inbox_top").click().run()
+    assert at.session_state["nav_reader_page"] == "inbox" and "401 emails" in _text(at)
+    click_nav(at, "case")
+    assert _first_visit(at)
+    find(at, "button", key="reader_first_inbox_foot").click().run()
+    assert at.session_state["nav_reader_page"] == "inbox"
+    click_nav(at, "case")
+    find(at, "button", key="reader_first_methods_top").click().run()
+    assert at.session_state["nav_reader_page"] == "methods" and at.session_state["nav_methods_tab"] == "conditions"
+    assert "Three prompting conditions" in _text(at)
+    find(at, "button", key="reader_methods_back").click().run()
+    assert _first_visit(at)
+    find(at, "button", key="reader_first_methods_foot").click().run()
+    assert at.session_state["nav_reader_page"] == "methods"
+    click_nav(at, "case")
+    assert _first_visit(at) and not any((b.key or "").startswith("reader_nav_") for b in at.button)
+
+    find(at, "button", key="reader_view_switch").click().run()
+    assert find(at, "radio", key="classic_section").value == "pic" and find(at, "selectbox", key="classic_scenario").value == LABEL_A
+    assert "Literal-only draft" not in _text(at) and "PIC Analysis" in _text(at)
+    find(at, "button", key="classic_view_switch").click().run()
+    assert _first_visit(at) and at.session_state["nav_casebook_expanded"] is False
+
+    at = _app(monkeypatch).run()
+    open_full_thread(at)
+    find(at, "button", key="reader_view_switch").click().run()
+    find(at, "button", key="classic_view_switch").click().run()
+    assert not _first_visit(at) and "Original email · 4 of 4" in _text(at)  # expanded survives the round trip
+    assert find(at, "button", key="reader_back_to_example").label == "Back to the example"
+
+
+def test_first_visit_falls_back_when_the_reader_is_not_on_the_last_email_or_the_pair_is_missing(monkeypatch, strict_network):
+    """The page is built for the case's last email (the one the drafts answer)
+    and for the author's pair being where it is expected; otherwise the
+    ordinary Casebook renders, unexpanded."""
+    at = _app(monkeypatch)
+    at.session_state["nav_email"] = 2
+    at.run()
+    assert not _first_visit(at) and "Original email · 2 of 4" in _text(at)
+    assert at.session_state["nav_casebook_expanded"] is False
+
+    import ui.reader_first_visit as fv
+
+    monkeypatch.setattr(fv, "author_highlights", lambda thread_data: {})
+    at = _app(monkeypatch).run()
+    assert not _first_visit(at) and "Original email · 4 of 4" in _text(at)
+    assert at.session_state["nav_casebook_expanded"] is False
