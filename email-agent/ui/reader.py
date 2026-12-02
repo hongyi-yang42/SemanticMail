@@ -14,6 +14,14 @@ from data.scenario_labels import scenario_label
 from ui.components import escape, sender_name
 from ui.reader_casebook import is_multi_subject, render_casebook, thread_title_subject
 from ui.reader_detail import render_reader_detail
+from ui.reader_first_visit import (
+    BACK_LABEL,
+    FIRST_VISIT_CASE,
+    back_to_example,
+    first_visit_story,
+    is_first_visit_eligible,
+    render_first_visit,
+)
 from ui.reader_inbox import render_reader_inbox
 from ui.reader_methods import methods_tab, render_reader_methods
 from ui.reader_replies import render_reader_replies
@@ -30,6 +38,7 @@ from ui.view_state import (
     READER_REPLIES,
     case_for_label,
     case_options,
+    casebook_expanded,
     current_case,
     current_thread_data,
     label_for_case,
@@ -87,14 +96,21 @@ def case_title(thread_data: Optional[dict], label: str) -> str:
     return thread_title_subject(messages) or label
 
 
-def _render_case_header() -> None:
+def _render_case_picker() -> None:
+    """The Reader's one case selector (widget key ``reader_case``): in the
+    case header of every case page, or inside "Browse cases" on the
+    first-visit page. Only one is rendered per run; ``synced`` puts it on the
+    canonical case before it is created."""
     options = case_options()
-    expected = label_for_case(current_case())
-    synced("reader_case", expected)
+    synced("reader_case", label_for_case(current_case()))
+    st.selectbox("Choose case", options, key="reader_case", on_change=_write_case)
+
+
+def _render_case_header() -> None:
     with st.container(key="sm-case-header"):
         title_col, pick_col = st.columns([3, 2], vertical_alignment="center")
         with pick_col:
-            st.selectbox("Choose case", options, key="reader_case", on_change=_write_case)
+            _render_case_picker()
         with title_col:
             title = current_case()
             thread = current_thread_data()
@@ -186,11 +202,28 @@ def is_case_page(page: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def render_reader(view: str) -> None:
-    """Render the Reader layout for the current reading position."""
-    render_topbar(view)
+def _render_back_to_example(thread_data: dict) -> None:
+    """The way back to the first-visit page, shown once the full Casebook of
+    the default case has been opened; another case has no example to go back
+    to. Keeps the page on the Casebook — the next run simply is the example."""
+    if thread_data.get("title") != FIRST_VISIT_CASE or not casebook_expanded():
+        return
+    with st.container(key="sm-back-to-example"):
+        st.button(BACK_LABEL, key="reader_back_to_example", type="tertiary", on_click=back_to_example)
 
+
+def render_reader(view: str) -> None:
+    """Render the Reader layout for the current reading position. The default
+    case opens on its first-visit page (``ui/reader_first_visit.py``) until
+    the reader opens the full Casebook; everything else goes on below."""
     page = reader_page()
+    if is_first_visit_eligible():
+        story = first_visit_story(current_thread_data())
+        if story is not None:
+            render_first_visit(view, story, render_case_picker=_render_case_picker)
+            return
+
+    render_topbar(view)
     _render_page_nav(page)
 
     if page == READER_INBOX:
@@ -208,6 +241,7 @@ def render_reader(view: str) -> None:
         st.stop()
 
     if page == READER_CASE:
+        _render_back_to_example(thread_data)
         render_casebook(thread_data)
     elif page == READER_REPLIES:
         render_reader_replies(thread_data)

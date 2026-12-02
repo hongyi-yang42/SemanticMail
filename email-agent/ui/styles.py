@@ -287,7 +287,8 @@ def inject_styles() -> None:
 
         </style>
         """
-        + _width_rules(),
+        + _width_rules()
+        + first_visit_css(),
         unsafe_allow_html=True,
     )
 
@@ -374,5 +375,245 @@ def replies_one_at_a_time_css() -> str:
                 flex-direction: column;
             }}
         }}
+        </style>
+        """
+
+
+def first_visit_css() -> str:
+    """The first-visit page (``ui/reader_first_visit.py``): one centred
+    paper-white sheet whose colours are set here, not taken from the theme, so
+    it reads the same under the dark theme. Everything is scoped to the keyed
+    root and written as ``.st-key-sm-first-visit x``: Streamlit styles
+    markdown's ``h1``/``h2``/``p``/``blockquote`` through one emotion class
+    plus the element (``.st-emotion-cache-… h1``, 0,1,1), which a bare class
+    cannot beat.
+
+    Streamlit 1.44 facts the layout selectors rest on (checked in the browser):
+    a keyed block is a flex column (gap 16px) two levels below its border
+    wrapper, and a nested keyed block holding a flex row is sized to its
+    min-content — so the rows here are the keyed blocks themselves, the
+    controls directly inside them; a button is ``stElementContainer >
+    stButton > button`` and the element container is a direct child of the
+    keyed block (a block that Streamlit sizes to the full width, so a row of
+    them needs ``width: auto``); ``st.markdown`` containers carry
+    ``margin-bottom: -16px`` to cancel the block gap, which the page's own
+    ``gap: 0`` would otherwise turn into an overlap; ``h1`` from markdown comes
+    with an anchor link (hidden here, so it is out of the Tab order);
+    ``st.popover`` has no ``key``, so its trigger is reached through the keyed
+    header block. The breakpoint is the project's 752px. Below it the two
+    entries of the brand bar are repeated in the footer with their own keys;
+    the pair that does not apply is ``display: none`` with its element
+    container, so it is neither laid out nor focusable."""
+    return """
+        <style>
+        /* ---- First-visit page ---- */
+        .st-key-sm-first-visit {
+            --fv-paper: #FCFCF9;
+            --fv-ink: #192621;
+            --fv-ink-2: #4D5E55;
+            --fv-green: #245745;
+            --fv-green-dark: #1B4636;
+            --fv-label: #3B6151;
+            --fv-rule: #D4DCD5;
+            --fv-mark: #EFDF9F;
+            --fv-quote: #487761;
+            box-sizing: border-box;
+            max-width: 1052px;
+            margin: 0 auto;
+            padding: 0 47px;
+            gap: 0;
+            background: var(--fv-paper);
+            color: var(--fv-ink);
+            font-family: Arial, Helvetica, sans-serif;
+            border-radius: 8px;
+        }
+        .st-key-sm-first-visit [data-testid="stMarkdownContainer"] { margin-bottom: 0; }
+        .st-key-sm-first-visit [data-testid="stMarkdownContainer"] p { margin: 0; padding: 0; }
+        .st-key-sm-first-visit [data-testid="stHeaderActionElements"] { display: none; }
+        /* the element that holds the stylesheet is the first child of the main
+           block: empty, but the block's 16px gap still counts — only here */
+        .block-container:has(.st-key-sm-first-visit) [data-testid="stElementContainer"]:has(> [data-testid="stMarkdown"] > [data-testid="stMarkdownContainer"] > style) {
+            display: none;
+        }
+        .st-key-sm-first-visit [data-testid="stMarkdownContainer"], .st-key-sm-first-visit button,
+        .st-key-sm-first-visit summary, .st-key-sm-first-visit [data-testid="stExpander"] p {
+            font-family: Arial, Helvetica, sans-serif;
+        }
+        .st-key-sm-first-visit h1, .st-key-sm-first-visit h2, .st-key-sm-first-visit h3,
+        .st-key-sm-first-visit p, .st-key-sm-first-visit blockquote, .st-key-sm-first-visit mark {
+            font-family: Arial, Helvetica, sans-serif;
+            padding: 0;
+        }
+
+        /* Brand bar: the brand on the left (it takes the remaining width), the
+           entries packed at the right, a rule under it */
+        .st-key-sm-first-header {
+            flex-direction: row;
+            flex: 0 0 auto;  /* a flex item ignores height unless its basis is auto */
+            align-items: center;
+            gap: 4px;
+            height: 76px;
+            border-bottom: 1px solid var(--fv-rule);
+        }
+        .st-key-sm-first-header > [data-testid] { flex: 0 0 auto; width: auto !important; }
+        .st-key-sm-first-header > [data-testid="stElementContainer"]:has(.sm-fv-brand) { flex: 1 1 auto; }
+        .st-key-sm-first-visit .sm-fv-brand { font-size: 22px; font-weight: 700; color: var(--fv-ink); letter-spacing: -0.01em; }
+
+        /* Quiet entries: text in the link green, a 44px touch target, the
+           native focus ring kept (outlined in the same green) */
+        .st-key-sm-first-visit button[data-testid="stBaseButton-tertiary"],
+        .st-key-sm-first-visit button[data-testid="stPopoverButton"] {
+            min-height: 44px;
+            padding: 0 8px;
+            border-radius: 5px;
+            background: transparent;
+            border-color: transparent;
+            color: var(--fv-green);
+            font-size: 15px;
+            font-weight: 500;
+        }
+        .st-key-sm-first-visit button[data-testid="stBaseButton-tertiary"] p,
+        .st-key-sm-first-visit button[data-testid="stPopoverButton"] p { font-size: 15px; font-weight: 500; color: var(--fv-green); }
+        .st-key-sm-first-visit button[data-testid="stBaseButton-tertiary"]:hover,
+        .st-key-sm-first-visit button[data-testid="stPopoverButton"]:hover { background: rgba(36, 87, 69, 0.08); color: var(--fv-green-dark); }
+        .st-key-sm-first-visit button[data-testid="stBaseButton-tertiary"]:focus-visible,
+        .st-key-sm-first-visit button[data-testid="stPopoverButton"]:focus-visible,
+        .st-key-sm-first-visit button[data-testid="stBaseButton-primary"]:focus-visible {
+            outline: 2px solid var(--fv-green);
+            outline-offset: 2px;
+        }
+
+        /* Hero: the one H1, the subtitle, then a rule */
+        .st-key-sm-first-intro { padding: 34px 0 26px; border-bottom: 1px solid var(--fv-rule); }
+        .st-key-sm-first-visit .sm-fv-headline {
+            margin: 0;
+            font-size: 41px;
+            line-height: 1.1;
+            font-weight: 700;
+            letter-spacing: -0.015em;
+            color: var(--fv-ink);
+        }
+        .st-key-sm-first-visit .sm-fv-subtitle { margin: 10px 0 0; font-size: 18px; line-height: 1.4; color: var(--fv-ink-2); }
+
+        /* The email and the earlier reply beside it — 55 : 45, the aside behind a rule */
+        .st-key-sm-first-story { padding-top: 36px; }
+        .st-key-sm-first-visit .sm-fv-story {
+            display: grid;
+            grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+        }
+        .st-key-sm-first-visit .sm-fv-subject { margin: 0; font-size: 23px; line-height: 1.2; font-weight: 650; color: var(--fv-ink); }
+        .st-key-sm-first-visit .sm-fv-meta { margin-top: 8px; font-size: 15px; line-height: 1.4; color: var(--fv-ink-2); }
+        .st-key-sm-first-visit .sm-fv-body {
+            margin-top: 22px;
+            max-width: 480px;
+            font-size: 19px;
+            line-height: 27px;
+            color: var(--fv-ink);
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+        .st-key-sm-first-visit .sm-fv-mark { background: var(--fv-mark); color: inherit; padding: 0.06em 0.05em; border-radius: 2px; box-decoration-break: clone; }
+        .st-key-sm-first-visit .sm-fv-aside { padding-left: 30px; border-left: 1px solid var(--fv-rule); }
+        .st-key-sm-first-visit .sm-fv-aside-title,
+        .st-key-sm-first-visit .sm-fv-aside-sub {
+            margin: 0;
+            font-size: 14px;
+            line-height: 1.3;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            color: var(--fv-label);
+        }
+        .st-key-sm-first-visit .sm-fv-aside-meta { margin-top: 8px; font-size: 15px; line-height: 1.4; color: var(--fv-ink-2); }
+        .st-key-sm-first-visit .sm-fv-quote {
+            margin: 18px 0 0;
+            padding: 2px 0 2px 14px;
+            border-left: 3px solid var(--fv-quote);
+            font-size: 23px;
+            line-height: 1.3;
+            color: var(--fv-ink);
+        }
+        .st-key-sm-first-visit .sm-fv-aside-sub { margin-top: 26px; }
+        .st-key-sm-first-visit .sm-fv-aside-note { margin: 8px 0 0; font-size: 17px; line-height: 24px; color: var(--fv-ink-2); }
+        .st-key-sm-first-visit .sm-fv-aside-narrow { display: none; }
+
+        /* Actions: the one primary button of the page, the quiet one beside it */
+        .st-key-sm-first-actions { flex-direction: row; align-items: center; gap: 28px; margin-top: 80px; }
+        .st-key-sm-first-actions > [data-testid="stElementContainer"] { width: auto !important; }
+        .st-key-sm-first-actions button[data-testid="stBaseButton-tertiary"],
+        .st-key-sm-first-actions button[data-testid="stBaseButton-tertiary"] p { font-size: 16px; }
+        .st-key-sm-first-visit button[data-testid="stBaseButton-primary"] {
+            min-height: 44px;
+            padding: 0 16px;
+            border-radius: 5px;
+            border-color: var(--fv-green);
+            background: var(--fv-green);
+            color: #fff;
+            font-size: 16px;
+            font-weight: 600;
+        }
+        .st-key-sm-first-visit button[data-testid="stBaseButton-primary"] p { font-size: 16px; font-weight: 600; color: #fff; }
+        .st-key-sm-first-visit button[data-testid="stBaseButton-primary"]:hover { background: var(--fv-green-dark); border-color: var(--fv-green-dark); }
+        .st-key-sm-first-visit button[data-testid="stBaseButton-primary"]:active { background: #163A2D; border-color: #163A2D; }
+
+        /* Footer: a wrapping row — the disclosure on its own line, then the
+           source line with the way to the other layout at the right */
+        .st-key-sm-first-footer {
+            flex-direction: row;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px 4px;
+            margin-top: 40px;
+            padding: 14px 0 24px;
+            border-top: 1px solid var(--fv-rule);
+        }
+        .st-key-sm-first-footer > [data-testid="stExpander"] { order: -1; flex: 0 0 100%; }
+        .st-key-sm-first-footer [data-testid="stExpander"] details { border: 0; border-radius: 0; background: transparent; }
+        .st-key-sm-first-footer [data-testid="stExpander"] summary { padding: 6px 0; color: var(--fv-ink); }
+        .st-key-sm-first-footer [data-testid="stExpander"] summary p { font-size: 15px; font-weight: 500; color: var(--fv-green); }
+        .st-key-sm-first-footer [data-testid="stExpander"] [data-testid="stExpanderDetails"] { padding: 0 0 8px; }
+        .st-key-sm-first-footer [data-testid="stExpanderDetails"] p { font-size: 15px; line-height: 1.5; color: var(--fv-ink-2); }
+        .st-key-sm-first-footer [data-testid="stExpanderToggleIcon"] { color: var(--fv-green); }
+        .st-key-sm-first-footer > [data-testid="stElementContainer"] { flex: 0 0 auto; width: auto !important; }
+        .st-key-sm-first-footer > [data-testid="stElementContainer"]:has(.sm-fv-source) { flex: 1 1 auto; }
+        .st-key-sm-first-visit .sm-fv-source { font-size: 14px; line-height: 1.4; color: var(--fv-ink-2); }
+        .st-key-sm-first-visit .sm-fv-source-narrow { display: none; }
+        .st-key-sm-first-footer .st-key-reader_first_inbox_foot, .st-key-sm-first-footer .st-key-reader_first_methods_foot { display: none; }
+
+        /* Back to the example — above the full Casebook of the default case */
+        .st-key-sm-back-to-example > [data-testid="stElementContainer"] { width: auto !important; }
+
+        /* ---- Narrow screens (the project's 752px) ---- */
+        @media (max-width: 751.98px) {
+            /* the sheet fills the width under the fixed header; its own padding is the gutter */
+            .block-container:has(.st-key-sm-first-visit) { padding-left: 0; padding-right: 0; padding-top: 60px; }
+            .st-key-sm-first-visit { padding: 0 20px; border-radius: 0; }
+            .st-key-sm-first-header .st-key-reader_first_inbox_top, .st-key-sm-first-header .st-key-reader_first_methods_top { display: none; }
+            .st-key-sm-first-intro { padding: 26px 0 22px; }
+            .st-key-sm-first-visit .sm-fv-headline { font-size: 32px; }
+            .st-key-sm-first-visit .sm-fv-subtitle { font-size: 17px; line-height: 23px; }
+            .st-key-sm-first-story { padding-top: 22px; }
+            .st-key-sm-first-visit .sm-fv-story { grid-template-columns: minmax(0, 1fr); }
+            .st-key-sm-first-visit .sm-fv-subject { font-size: 22px; line-height: 26px; }
+            .st-key-sm-first-visit .sm-fv-meta { font-size: 14px; }
+            .st-key-sm-first-visit .sm-fv-body { margin-top: 16px; max-width: none; font-size: 17px; line-height: 23px; }
+            /* the aside stacks after the signature, behind a rule */
+            .st-key-sm-first-visit .sm-fv-aside { margin-top: 28px; padding: 18px 0 0; border-left: 0; border-top: 1px solid var(--fv-rule); }
+            .st-key-sm-first-visit .sm-fv-aside-wide { display: none; }
+            .st-key-sm-first-visit .sm-fv-aside-narrow { display: block; }
+            .st-key-sm-first-visit .sm-fv-aside-narrow .sm-fv-aside-meta { margin-top: 0; font-size: 14px; }
+            .st-key-sm-first-visit .sm-fv-aside-narrow .sm-fv-quote { margin-top: 10px; padding: 0; border-left: 0; font-size: 20px; }
+            .st-key-sm-first-visit .sm-fv-aside-narrow .sm-fv-aside-note { margin-top: 10px; font-size: 16px; line-height: 23px; }
+            .st-key-sm-first-actions { flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 20px; }
+            .st-key-sm-first-visit button[data-testid="stBaseButton-primary"],
+            .st-key-sm-first-visit button[data-testid="stBaseButton-primary"] p { font-size: 15px; }
+            /* the footer carries the two entries the brand bar has no room for */
+            .st-key-sm-first-footer { margin-top: 28px; padding: 16px 0 24px; }
+            .st-key-sm-first-footer > [data-testid="stExpander"] { order: 5; }
+            .st-key-sm-first-footer > [data-testid="stElementContainer"]:has(.sm-fv-source) { flex: 0 0 100%; }
+            .st-key-sm-first-visit .sm-fv-source { font-size: 13px; }
+            .st-key-sm-first-visit .sm-fv-source-wide { display: none; }
+            .st-key-sm-first-visit .sm-fv-source-narrow { display: block; }
+            .st-key-sm-first-footer .st-key-reader_first_inbox_foot, .st-key-sm-first-footer .st-key-reader_first_methods_foot { display: block; }
+        }
         </style>
         """

@@ -121,6 +121,17 @@ def open_email(at, pos: int) -> None:
     find(at, "button", key=f"reader_email_row_{pos}").click().run()
 
 
+def open_full_thread(at) -> None:
+    """From the first-visit page (the default case in public_demo, before its
+    full Casebook was opened) open the full Casebook through "View full thread"
+    and rerun; a no-op on every other page, so a test can call it before
+    reaching for the page navigation, the thread rows or the casebook's
+    buttons."""
+    button = next((b for b in at.button if b.key == "reader_first_full_thread"), None)
+    if button is not None:
+        button.click().run()
+
+
 def block_for(at, key: str):
     """The innermost AppTest block whose direct children include the element
     with widget ``key``. A keyed ``st.container`` is not addressable by its key

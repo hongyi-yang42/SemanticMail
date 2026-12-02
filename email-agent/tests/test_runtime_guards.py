@@ -25,7 +25,7 @@ from llm.cache import (
     cached_call_llm,
     peek_cached,
 )
-from tests.conftest import click_nav, find
+from tests.conftest import click_nav, find, open_full_thread
 
 SYS = "sys"
 USR = "usr"
@@ -212,7 +212,7 @@ def _no_generate(at) -> None:
 def test_app_default_load_is_reader_casebook_from_real_cache(monkeypatch, mock_network):
     """Default load is the Reader layout (Scenario A, its last email) rendered
     from the real cache, with zero LLM calls in public_demo — the deployed
-    demo's landing page."""
+    demo's landing page, opening into the full Casebook via View full thread."""
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
 
     assert at.session_state["nav_reader_page"] == "case"
@@ -221,6 +221,7 @@ def test_app_default_load_is_reader_casebook_from_real_cache(monkeypatch, mock_n
     assert not any(k == "classic_section" for k in (r.key for r in at.radio))  # only one layout renders
     assert not any(k.startswith("reader_nav_") is False and k.startswith("classic_") for k in (b.key or "" for b in at.button))
 
+    open_full_thread(at)
     text = _all_text(at)
     assert "Original email · 4 of 4" in text
     assert "Model interpretation" in text
@@ -311,6 +312,7 @@ def test_public_demo_cache_miss_states_not_precomputed(tmp_cache_dir, mock_netwo
 
     # Same in the Reader: the email still shows, the reading is stated as absent.
     at = _make_app_test(monkeypatch, RUNTIME_PUBLIC_DEMO).run()
+    open_full_thread(at)
     for value in ("case", "replies", "detail", "methods"):
         click_nav(at, value)
         _no_generate(at)
